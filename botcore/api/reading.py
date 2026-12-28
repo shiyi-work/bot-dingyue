@@ -281,8 +281,15 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
         article = self.get_object()
         serializer = ReadingGrantSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
         try:
-            receipt, replayed = grant_article_access(article, **serializer.validated_data)
+            receipt, replayed = grant_article_access(
+                article,
+                expected_telegram_bot_id=data["expected_telegram_bot_id"],
+                request_id=data["request_id"],
+                user=data["user"],
+                duration_minutes=data["duration_minutes"],
+            )
         except (TelegramBot.DoesNotExist, TelegramReadingArticle.DoesNotExist, TelegramUser.DoesNotExist):
             raise NotFound("机器人、文章或用户不存在。") from None
         except DjangoValidationError as exc:

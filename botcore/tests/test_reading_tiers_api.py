@@ -236,8 +236,19 @@ class ReadingTiersAPITests(TestCase):
         self.assertFalse(ReadingGrantReceipt.objects.exists())
         self.assertFalse(TelegramReadingAccess.objects.exists())
         current = {**intent, "expected_telegram_bot_id": "9007199254740993"}
-        self.assertEqual(self.client.post(url, current, format="json").status_code, 200)
-        self.assertEqual(ReadingGrantReceipt.objects.get().telegram_bot_id, 9007199254740993)
+        accepted = self.client.post(url, current, format="json")
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data["request_id"], intent["request_id"])
+        self.assertFalse(accepted.data["replayed"])
+        receipt = ReadingGrantReceipt.objects.get()
+        self.assertEqual(receipt.telegram_bot_id, 9007199254740993)
+        self.assertEqual(receipt.duration_minutes, 75)
+        # 同一编号只可按成功时的机器人身份重试。
+        self.assertEqual(self.client.post(url, old, format="json").status_code, 409)
+        repeated = self.client.post(url, current, format="json")
+        self.assertEqual(repeated.status_code, 200)
+        self.assertTrue(repeated.data["replayed"])
+        self.assertEqual(TelegramReadingAccess.objects.get().expires_at, receipt.expires_at)
 
     def test_grant_requires_a_current_bot_identity_and_existing_reader(self):
         article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)
