@@ -1,7 +1,26 @@
-import { createApp, h, nextTick, shallowRef } from 'vue';
+import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import PrivateSupportModal from './private-support-modal.vue';
+
+// 保留真实弹窗和表单，关闭异步过渡，避免卸载后动画回调访问已销毁的文档。
+vi.mock('ant-design-vue', async (importOriginal) => {
+  const ant = await importOriginal<typeof import('ant-design-vue')>();
+  return {
+    ...ant,
+    Modal: defineComponent({
+      inheritAttrs: false,
+      setup(_, { attrs, slots }) {
+        return () =>
+          h(
+            ant.Modal,
+            { ...attrs, maskTransitionName: '', transitionName: '' },
+            slots,
+          );
+      },
+    }),
+  };
+});
 
 const ADMIN_ID_FIELD = 'textarea:not([aria-hidden="true"])';
 const LOADED_BOT_ID = '9007199254740993';
