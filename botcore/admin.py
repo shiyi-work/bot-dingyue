@@ -24,7 +24,7 @@ from .models import (
     TronTransferEvent,
 )
 
-admin.site.register([TelegramBotUser, TelegramGroup, TelegramGroupMember], ModuleModelAdmin, module_key="directory")
+admin.site.register([TelegramBotUser, TelegramGroupMember], ModuleModelAdmin, module_key="directory")
 admin.site.register(BotSettings, ModuleModelAdmin, module_key="settings")
 
 
@@ -101,12 +101,12 @@ class TelegramBotButtonAdmin(ModuleModelAdmin):
         return deleted, counts, permissions, protected
 
 
-@admin.register(TelegramUser)
-class TelegramUserAdmin(ModuleModelAdmin):
+@admin.register(TelegramUser, TelegramGroup)
+class TelegramDirectoryIdentityAdmin(ModuleModelAdmin):
     module_key = "directory"
 
     def get_readonly_fields(self, request, obj=None):
-        # 已采集的 Telegram ID 同时标识商城账户归属，后台只允许编辑公开资料。
+        # 既有用户的商城账户和频道的消息编号均依赖原 Telegram ID。
         return ("telegram_id",) if obj is not None else ()
 
 

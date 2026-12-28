@@ -165,12 +165,18 @@ class ReadingPublicationTests(TestCase):
             TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=message_id)
             self.assertEqual(self.publish(self.version).status_code, 409)
             self.assert_not_sent(message_id)
+
+    def test_first_publish_preserves_the_full_channel_number(self):
+        TelegramGroup.objects.filter(pk=self.article.channel_id).update(telegram_id=-9007199254740993)
         preview = self.client.get(self.url).data
         self.assertEqual(preview["channel_telegram_id"], "-9007199254740993")
         self.assertEqual(self.publish({
             **self.version, "expected_channel_telegram_id": preview["channel_telegram_id"],
         }).status_code, 200)
         self.http.assert_called_once()
+        sent = parse_qs(self.http.call_args.kwargs["data"].decode())
+        self.assertEqual(sent["chat_id"], ["-9007199254740993"])
+        self.assertNotIn("message_id", sent)
 
     def test_removed_channel_prevents_claiming_publication(self):
         TelegramBotGroup.objects.filter(bot=self.bot, group_id=self.article.channel_id).delete()

@@ -8,7 +8,7 @@ from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
-from botcore.models import ModuleSwitch, TelegramBot
+from botcore.models import ModuleSwitch, TelegramBot, TelegramGroup, TelegramReadingArticle
 
 
 @override_settings(BOT_BACKOFFICE_REQUIRE_AUTH=True)
@@ -23,6 +23,26 @@ class ModuleAdminTests(TestCase):
 
     def disable(self, *keys):
         ModuleSwitch.objects.bulk_create([ModuleSwitch(key=key, enabled=False) for key in keys])
+
+    def test_channel_number_can_only_be_entered_on_creation(self):
+        fields = {"group_type": "channel", "message_count": "0", "is_active": "on"}
+        added = self.client.post(reverse("admin:botcore_telegramgroup_add"), {
+            **fields, "title": "原频道", "telegram_id": "-1007001",
+        })
+        self.assertEqual(added.status_code, 302)
+        channel = TelegramGroup.objects.get(telegram_id=-1007001)
+        article = TelegramReadingArticle.objects.create(
+            bot=self.bot, channel=channel, channel_message_id=73, title="标题", summary="摘要", body="正文",
+        )
+        endpoint = reverse("admin:botcore_telegramgroup_change", args=[channel.pk])
+        changed = self.client.post(endpoint, {
+            **fields, "title": "新标题", "telegram_id": "-1007002",
+        })
+        self.assertEqual(changed.status_code, 302)
+        article.refresh_from_db()
+        self.assertEqual((article.channel.telegram_id, article.channel_message_id), (-1007001, 73))
+        self.assertEqual(article.channel.title, "新标题")
+        self.assertNotContains(self.client.get(endpoint), 'name="telegram_id"')
 
     def test_hidden_admin_models_reject_direct_and_bulk_actions_without_locking_out_superuser(self):
         self.disable("directory", "telegram", "tron", "commerce", "settings")
