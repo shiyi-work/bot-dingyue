@@ -21,6 +21,7 @@ class GrantConflict(Exception):
 @transaction.atomic
 def grant_article_access(
     article: TelegramReadingArticle, *, request_id: UUID, user: int, duration_minutes: int,
+    expected_telegram_bot_id: int,
 ) -> tuple[ReadingGrantReceipt, bool]:
     # 与机器人更新和商品绑定共用先锁机器人、再锁业务对象的顺序。
     reserve_sqlite_write(TelegramBot.objects.filter(pk__isnull=True), "enabled")
@@ -28,6 +29,7 @@ def grant_article_access(
     current = TelegramReadingArticle.objects.select_for_update().get(pk=article.pk)
     if (
         not bot.telegram_id or bot.telegram_id < 1 or bot.telegram_id != article.bot.telegram_id
+        or bot.telegram_id != expected_telegram_bot_id
         or current.bot_id != bot.pk or current.channel_id != article.channel_id
     ):
         raise GrantConflict("机器人身份或文章来源已变更，请刷新后重新确认。")

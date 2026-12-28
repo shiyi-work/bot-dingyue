@@ -5,7 +5,7 @@
 ## 重装前
 
 1. 运行 `git status --short --branch`、`git worktree list` 和 `git remote -v`，登记各工作树的改动。核对组织仓库为 `upstream` 后，执行 `git fetch upstream main --tags` 和 `git log --oneline upstream/main..HEAD`。另存未提交改动和未跟踪文件，逐个核对未合并分支。
-2. 在仓库外执行 `git bundle create /安全的备份位置/bot-dingyue.bundle --all`，再执行 `git bundle verify /安全的备份位置/bot-dingyue.bundle` 与 `shasum -a 256 /安全的备份位置/bot-dingyue.bundle`。在独立介质上复算摘要，尝试克隆。按机密材料保管历史归档。
+2. 在项目仓库中执行以下命令，将输出保存在仓库外。先运行 `git bundle create /安全的备份位置/bot-dingyue.bundle --all`，再执行 `git bundle verify /安全的备份位置/bot-dingyue.bundle` 与 `shasum -a 256 /安全的备份位置/bot-dingyue.bundle`。在独立介质上复算摘要，尝试克隆。按机密材料保管历史归档。
 3. 单独加密备份 `.env`、`.runtime-connections.json`、部署配置与必要凭据。保留原 `CONFIG_ENCRYPTION_KEY`，未显式设置时必须保留用于派生密钥的原 `SECRET_KEY`。检查数据库和 Redis 的实际连接目标，记录程序版本、联网许可、已启用机器人和待发队列。不要将凭据、会话或数据库提交到 Git。
 4. 按[停写和配对备份](managed-deployment.md#停写和配对备份)停止所有实例、任务和外部写入，等待在途请求结束。同一恢复点备份 SQLite 或 MySQL 和对应的持久 Redis，记录库号、`TRON_REDIS_PREFIX`、备份编号与校验值。SQLite 用一致性备份接口，避免遗漏 WAL。恢复到独立空库并检查完整性、外键、余额、订单、订阅、库存、扫描游标及通知租约。对账无误后再安排重装。
 5. 从独立设备确认备份可用、GitHub 登录和双因素恢复方式可用。其他项目及个人文件另行备份。
@@ -23,7 +23,7 @@ git remote -v
 git rev-parse HEAD upstream/main origin/main
 ```
 
-若通过备份恢复，在空目录运行 `git clone /安全的备份位置/bot-dingyue.bundle bot-dingyue`，再用 `git bundle list-heads` 核对备份中的其他引用。此时 `origin` 指向备份文件，联网后先核对来源，再将其改名为 `backup`，按上方地址添加 `upstream`、`origin` 并获取分支和标签。分叉或标签冲突时保留两边记录，不强制覆盖。
+若通过备份恢复，在空目录运行 `git clone /安全的备份位置/bot-dingyue.bundle bot-dingyue`，再用 `git bundle list-heads /安全的备份位置/bot-dingyue.bundle` 核对备份中的其他引用。此时 `origin` 指向备份文件，联网后先核对来源，再将其改名为 `backup`，按上方地址添加 `upstream`、`origin` 并获取分支和标签。分叉或标签冲突时保留两边记录，不强制覆盖。
 
 首次验证旧数据时先检出备份对应的提交，并使用该版本的锁文件。升级需另行核对[版本记录](version-record.md)和[维护及回退步骤](managed-deployment.md#订阅平台维护升级与回退)。
 

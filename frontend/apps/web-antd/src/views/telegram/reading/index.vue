@@ -186,7 +186,7 @@ const grantOpen = shallowRef(false);
 const grantSaving = shallowRef(false);
 const grantArticle = shallowRef<TelegramReadingArticle>();
 const grantDraft = reactive({ duration_minutes: 60, user: 0 });
-const grantBotIdentity = shallowRef('');
+const telegramBotIdentity = shallowRef('');
 const {
   checking: checkingGrant,
   pendingGrantId,
@@ -197,7 +197,7 @@ const {
   if (
     !grantOpen.value ||
     !article ||
-    !grantBotIdentity.value ||
+    !telegramBotIdentity.value ||
     !grantDraft.user
   )
     return;
@@ -207,7 +207,7 @@ const {
     channel: article.channel,
     duration: grantDraft.duration_minutes,
     operator: auth.session?.user?.id ?? null,
-    telegramBotId: grantBotIdentity.value,
+    telegramBotId: telegramBotIdentity.value,
     user: grantDraft.user,
   };
 });
@@ -442,12 +442,17 @@ async function saveArticle() {
 function confirmPublish(article: TelegramReadingArticle) {
   const current = request;
   const { id, updated_at: version } = article;
+  const identity = telegramBotIdentity.value;
+  if (!/^[1-9]\d*$/u.test(identity)) {
+    message.warning('请先同步机器人的 Telegram 身份，再发布摘要。');
+    return;
+  }
   Modal.confirm({
     title: article.published_at ? '重新发布文章摘要？' : '发布文章摘要？',
     content: h('div', [
       h(
         'p',
-        `${article.bot_name} → ${article.channel_title} · ${article.channel_telegram_id}`,
+        `${article.bot_name} · ${identity} → ${article.channel_title} · ${article.channel_telegram_id}`,
       ),
       h(
         'div',
@@ -455,7 +460,7 @@ function confirmPublish(article: TelegramReadingArticle) {
           class:
             'mb-3 max-h-[40vh] overflow-auto whitespace-pre-wrap break-words',
         },
-        `${article.title}\n\n${article.summary}`,
+        article.public_summary,
       ),
       h('p', '频道只会收到标题、摘要和按钮。若网络结果不明确，请先核对频道。'),
     ]),
@@ -469,7 +474,7 @@ function confirmPublish(article: TelegramReadingArticle) {
       )
         return;
       try {
-        await publishTelegramReadingArticleApi(id, version);
+        await publishTelegramReadingArticleApi(id, version, identity);
         if (current !== request) return;
         message.success('文章摘要已发布。');
         await articles.load();
@@ -520,7 +525,7 @@ function openGrant(article: TelegramReadingArticle) {
     (article.tier ?? 'points') !== 'points'
   )
     return;
-  if (!/^[1-9]\d*$/u.test(grantBotIdentity.value)) {
+  if (!/^[1-9]\d*$/u.test(telegramBotIdentity.value)) {
     message.warning('请先同步机器人的 Telegram 身份，再授予阅读权限。');
     return;
   }
@@ -557,6 +562,7 @@ async function grantAccess() {
   try {
     const payload = {
       duration_minutes: grantDraft.duration_minutes,
+      expected_telegram_bot_id: telegramBotIdentity.value,
       request_id: reserved.requestId,
       user: grantDraft.user,
     };
@@ -657,10 +663,10 @@ async function restore() {
   bots.reset();
   channels.reset();
   if (!allowed.value || route.name !== 'TelegramReading') return;
-  grantBotIdentity.value = '';
+  telegramBotIdentity.value = '';
   const resolvedBot = await bots.resolve(route.query.bot);
   if (current !== request || !botId.value) return;
-  grantBotIdentity.value = String(resolvedBot?.telegram_id ?? '');
+  telegramBotIdentity.value = String(resolvedBot?.telegram_id ?? '');
   await channels.resolve(route.query.channel);
   if (current !== request || channelUnresolved.value) return;
   await Promise.all([loadSettings(), articles.load(), rewards.load()]);

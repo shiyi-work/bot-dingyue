@@ -167,7 +167,10 @@ class ReadingTiersAPITests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.data["tier"], "points")
         url = f"{ARTICLES}{response.data['id']}/"
-        grant = {"request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 10}
+        grant = {
+            "request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 10,
+            "expected_telegram_bot_id": str(self.bot.telegram_id),
+        }
         version = response.data["updated_at"]
         for tier in ("free", "paid"):
             with self.subTest(tier=tier):
@@ -194,7 +197,7 @@ class ReadingTiersAPITests(TestCase):
     def test_grant_replay_returns_original_expiry_and_conflicts_with_changed_intent(self):
         article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)
         url = f"{ARTICLES}{article.pk}/grant/"
-        intent = {"user": self.reader.pk, "duration_minutes": 10}
+        intent = {"user": self.reader.pk, "duration_minutes": 10, "expected_telegram_bot_id": str(self.bot.telegram_id)}
         for extra in ({}, {"request_id": "invalid"}, {"request_id": 1}):
             response = self.client.post(url, {**intent, **extra}, format="json")
             self.assertEqual(response.status_code, 400)
@@ -222,10 +225,27 @@ class ReadingTiersAPITests(TestCase):
         self.assertEqual(TelegramReadingAccess.objects.get().expires_at, expires + timedelta(minutes=10))
         self.assertEqual(ReadingGrantReceipt.objects.count(), 2)
 
+    def test_first_grant_from_an_old_window_cannot_follow_a_rebound_bot(self):
+        article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)
+        url = f"{ARTICLES}{article.pk}/grant/"
+        intent = {"request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 75}
+        old = {**intent, "expected_telegram_bot_id": str(self.bot.telegram_id)}
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=9007199254740993)
+        self.assertEqual(self.client.post(url, old, format="json").status_code, 409)
+        self.assertEqual(self.client.post(url, intent, format="json").status_code, 400)
+        self.assertFalse(ReadingGrantReceipt.objects.exists())
+        self.assertFalse(TelegramReadingAccess.objects.exists())
+        current = {**intent, "expected_telegram_bot_id": "9007199254740993"}
+        self.assertEqual(self.client.post(url, current, format="json").status_code, 200)
+        self.assertEqual(ReadingGrantReceipt.objects.get().telegram_bot_id, 9007199254740993)
+
     def test_grant_requires_a_current_bot_identity_and_existing_reader(self):
         article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)
         url = f"{ARTICLES}{article.pk}/grant/"
-        data = {"request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 10}
+        data = {
+            "request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 10,
+            "expected_telegram_bot_id": str(self.bot.telegram_id),
+        }
         self.assertEqual(self.client.post(url, {**data, "user": 999999}, format="json").status_code, 404)
         TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=None)
         self.assertEqual(self.client.post(url, data, format="json").status_code, 409)

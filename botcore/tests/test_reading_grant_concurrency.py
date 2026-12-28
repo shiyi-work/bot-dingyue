@@ -25,7 +25,10 @@ class ReadingGrantConcurrencyTests(TransactionTestCase):
         self.reader = TelegramUser.objects.create(telegram_id=101)
 
     def grant(self, article, request_id):
-        return grant_article_access(article, request_id=request_id, user=self.reader.pk, duration_minutes=10)
+        return grant_article_access(
+            article, request_id=request_id, user=self.reader.pk, duration_minutes=10,
+            expected_telegram_bot_id=article.bot.telegram_id,
+        )
 
     def race(self, first, second):
         gate = Barrier(2, timeout=15)

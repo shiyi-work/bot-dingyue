@@ -455,7 +455,10 @@ class TelegramReadingTests(TestCase):
 
     def test_uncertain_publication_blocks_immediate_replay_and_explicit_rejection_allows_retry(self):
         url = f"/api/reading/articles/{self.article.pk}/"
-        version = {"expected_updated_at": self.article.updated_at.isoformat()}
+        version = {
+            "expected_updated_at": self.article.updated_at.isoformat(),
+            "expected_telegram_bot_id": str(self.bot.telegram_id),
+        }
         with patch.object(TelegramBot, "resolve_token", return_value="7001:synthetic-token"), \
              patch("botcore.reading.services.TelegramBotAPITransport") as transport:
             send = transport.return_value.send_message_with_id

@@ -113,7 +113,7 @@ def article_reply_markup(article: TelegramReadingArticle) -> dict[str, Any]:
     }
 
 
-def _public_summary(article: TelegramReadingArticle, suffix: str = "") -> str:
+def public_summary(article: TelegramReadingArticle, suffix: str = "") -> str:
     text = f"{article.title}\n\n{article.summary}"
     limit = TELEGRAM_TEXT_LIMIT - telegram_text_length(suffix)
     if telegram_text_length(text) > limit:
@@ -143,7 +143,7 @@ def inline_results(bot: TelegramBot, query: str, chat_type: str = "") -> list[di
             "id": f"{INLINE_RESULT_PREFIX}{_article_key(article)}:{target_type}",
             "title": article.title,
             "description": "限时阅读文章",
-            "input_message_content": {"message_text": _public_summary(article)},
+            "input_message_content": {"message_text": public_summary(article)},
             "reply_markup": article_reply_markup(article),
         })
     return result
@@ -348,7 +348,7 @@ def _preview(article: TelegramReadingArticle, chat_id: int, hint: str) -> dict:
     else:
         markup["inline_keyboard"].append([{"text": "阅读订阅", "callback_data": "rp:subscribe"}])
     return {
-        "chat_id": chat_id, "text": _public_summary(article, f"\n\n{hint}"),
+        "chat_id": chat_id, "text": public_summary(article, f"\n\n{hint}"),
         "reply_markup": markup, "reading_preview": True,
     }
 
@@ -450,9 +450,10 @@ def _claim_publication(article: TelegramReadingArticle, started: datetime) -> bo
 
 
 @retry_sqlite_write
-def _finish_publication(article_id: int, started: datetime, **result) -> bool:
+def _finish_publication(article: TelegramReadingArticle, started: datetime, **result) -> bool:
+    # 超时后允许重新编辑。迟到的回执只能写回原草稿和原发布占位。
     return bool(TelegramReadingArticle.objects.filter(
-        pk=article_id, publication_started_at=started,
+        pk=article.pk, updated_at=article.updated_at, publication_started_at=started,
     ).update(publication_started_at=None, **result))
 
 
@@ -494,7 +495,7 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
 
     _publication_permitted(article, token)
     transport = TelegramBotAPITransport(token)
-    text = _public_summary(article)
+    text = public_summary(article)
     markup = article_reply_markup(article)
     started = timezone.now()
     if not _claim_publication(article, started):
@@ -508,7 +509,7 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
         else:
             message_id = transport.send_message_with_id(article.channel.telegram_id, text, markup)
     except (PublicationConflict, TelegramCredentialsRejected, TelegramNetworkDisabled, TelegramReplyRejected):
-        _finish_publication(article.pk, started)
+        _finish_publication(article, started)
         raise
     except (OSError, RuntimeError, ValueError) as exc:
         # 超时可能已经发帖，保留五分钟的发布占位，禁止立即重发。
@@ -517,7 +518,7 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
     version = next_article_version(article, now)
     try:
         if not _finish_publication(
-            article.pk, started, channel_message_id=message_id, published_at=now, updated_at=version,
+            article, started, channel_message_id=message_id, published_at=now, updated_at=version,
         ):
             raise PublicationUnknown
     except DatabaseError as exc:

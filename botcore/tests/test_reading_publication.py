@@ -3,6 +3,7 @@
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from django.test import TestCase
 from rest_framework.test import APIClient
@@ -36,7 +37,20 @@ class ReadingPublicationTests(TestCase):
         self.network = self.enterContext(patch("botcore.network.network_enabled", return_value=True))
 
     def publish(self, version):
-        return self.client.post(self.publish_url, version, format="json")
+        return self.client.post(self.publish_url, {
+            "expected_telegram_bot_id": str(self.bot.telegram_id), **version,
+        }, format="json")
+
+    def test_preview_cannot_publish_with_a_new_synchronized_bot(self):
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=9007199254740993)
+        with patch.dict("os.environ", READING_TEST_TOKEN="9007199254740993:synthetic"):
+            self.assertEqual(self.publish(self.version).status_code, 409)
+            self.assert_not_sent()
+            self.assertEqual(self.client.post(self.publish_url, self.version, format="json").status_code, 400)
+            self.assert_not_sent()
+            actual = {**self.version, "expected_telegram_bot_id": "9007199254740993"}
+            self.assertEqual(self.publish(actual).status_code, 200)
+            self.http.assert_called_once()
 
     def assert_not_sent(self, message_id=None):
         self.http.assert_not_called()
@@ -92,6 +106,31 @@ class ReadingPublicationTests(TestCase):
             edit = self.client.patch(self.url, {**version, "title": "滞后编辑"}, format="json")
             self.assertEqual(edit.status_code, 409)
             self.http.assert_called_once()
+
+    def test_preview_matches_the_actual_post_when_a_long_summary_is_truncated(self):
+        TelegramReadingArticle.objects.filter(pk=self.article.pk).update(summary="🌿" * 2200)
+        preview = self.client.get(self.url).data["public_summary"]
+        self.assertTrue(preview.endswith("…"))
+        self.assertLessEqual(len(preview.encode("utf-16-le")), 4096 * 2)
+        self.assertEqual(self.publish(self.version).status_code, 200)
+        sent = parse_qs(self.http.call_args.kwargs["data"].decode())["text"]
+        self.assertEqual(sent, [preview])
+
+    def test_late_success_cannot_mark_a_newer_draft_published(self):
+        def delayed_response(*args, **kwargs):
+            started = TelegramReadingArticle.objects.get(pk=self.article.pk).publication_started_at
+            with patch("django.utils.timezone.now", return_value=started + timedelta(minutes=6)):
+                edit = self.client.patch(self.url, {**self.version, "title": "新草稿"}, format="json")
+            self.assertEqual(edit.status_code, 200)
+            return BytesIO(b'{"ok":true,"result":{"message_id":612}}')
+
+        self.http.side_effect = delayed_response
+        self.assertEqual(self.publish(self.version).status_code, 502)
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.title, "新草稿")
+        self.assertIsNone(self.article.channel_message_id)
+        self.assertIsNone(self.article.published_at)
+        self.http.assert_called_once()
 
     def test_disabled_or_rebound_bot_cannot_send_or_edit(self):
         for message_id in (None, 73):

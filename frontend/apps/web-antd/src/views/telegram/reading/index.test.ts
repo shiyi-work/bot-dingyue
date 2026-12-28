@@ -162,7 +162,8 @@ async function mount(
             channel_title: '文章频道',
             enabled: true,
             id: i + 1,
-            summary: '公开摘要第一行\n确认用的第二行',
+            summary: '公开摘要第一行\n确认用的第二行，超长部分',
+            public_summary: `文章${i + 1}\n\n公开摘要第一行\n确认用的第二行…`,
             tier,
             title: `文章${i + 1}`,
             updated_at: '2026-12-26T12:34:56.123456+08:00',
@@ -430,6 +431,7 @@ it.each(['发布摘要', '删除'])(
       expect(preview?.textContent).toContain('文章频道');
       expect(preview?.textContent).toContain('文章1');
       expect(preview?.textContent).toContain('确认用的第二行');
+      expect(preview?.textContent).not.toContain('超长部分');
       expect(preview?.textContent).not.toContain('受限内容');
     }
     request.mockRejectedValueOnce({
@@ -441,6 +443,7 @@ it.each(['发布摘要', '删除'])(
     expect(request.mock.calls.filter(([c]) => c.method)).toHaveLength(1);
     if (action === '发布摘要') {
       expect(callsTo('/reading/articles/1/publish/')[0].data).toEqual({
+        expected_telegram_bot_id: '7001',
         expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
       });
     }
@@ -765,6 +768,7 @@ it(
     await nextTick();
     const first = callsTo(url)[0].data;
     expect(first).toEqual({
+      expected_telegram_bot_id: '7001',
       user: 23,
       duration_minutes: 75,
       request_id: expect.stringMatching(/^[\da-f-]{36}$/u),

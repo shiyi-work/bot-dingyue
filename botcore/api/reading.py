@@ -33,6 +33,7 @@ from botcore.reading.services import (
     PublicationConflict,
     PublicationUnknown,
     next_article_version,
+    public_summary,
     publication_busy,
     publish_article,
     reading_settings,
@@ -75,8 +76,18 @@ class ReadingArticleVersionSerializer(serializers.Serializer):
         return value
 
 
+class ReadingPublicationSerializer(ReadingArticleVersionSerializer):
+    expected_telegram_bot_id = TelegramIdField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
+
+    def validate_expected_telegram_bot_id(self, value):
+        if value != self.instance.bot.telegram_id:
+            raise ReadingArticleConflict("机器人身份已变更，请刷新后重新核对。")
+        return value
+
+
 class ReadingArticleSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
+    public_summary = serializers.SerializerMethodField()
     channel_title = serializers.CharField(source="channel.title", read_only=True)
     channel_telegram_id = TelegramIdField(source="channel.telegram_id", read_only=True)
 
@@ -84,10 +95,13 @@ class ReadingArticleSerializer(serializers.ModelSerializer):
         model = TelegramReadingArticle
         fields = [
             "id", "public_id", "bot", "bot_name", "channel", "channel_title", "channel_telegram_id",
-            "channel_message_id", "title", "summary", "body", "tier", "enabled", "published_at",
+            "channel_message_id", "title", "summary", "public_summary", "body", "tier", "enabled", "published_at",
             "created_at", "updated_at",
         ]
         read_only_fields = ["public_id", "channel_message_id", "published_at", "created_at", "updated_at"]
+
+    def get_public_summary(self, obj):
+        return public_summary(obj)
 
     def validate_channel(self, value):
         if value.group_type != TelegramGroup.GroupType.CHANNEL:
@@ -183,6 +197,7 @@ class ReadingRewardSerializer(serializers.ModelSerializer):
 
 
 class ReadingGrantSerializer(serializers.Serializer):
+    expected_telegram_bot_id = TelegramIdField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
     request_id = serializers.UUIDField()
     user = serializers.IntegerField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
     duration_minutes = serializers.IntegerField(min_value=1, max_value=525600)
@@ -237,7 +252,7 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def publish(self, request, pk=None):
         article = self.get_object()
-        ReadingArticleVersionSerializer(article, data=request.data).is_valid(raise_exception=True)
+        ReadingPublicationSerializer(article, data=request.data).is_valid(raise_exception=True)
         try:
             article = publish_article(article)
         except PublicationConflict as exc:

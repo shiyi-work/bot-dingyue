@@ -17,6 +17,7 @@ export interface TelegramReadingArticle {
   id: number;
   published_at: null | string;
   public_id: string;
+  public_summary: string;
   summary: string;
   tier: TelegramReadingTier;
   title: string;
@@ -85,6 +86,7 @@ export interface TelegramReadingPointEntry {
 
 export interface TelegramReadingGrantPayload {
   duration_minutes: number;
+  expected_telegram_bot_id: string;
   request_id: string;
   user: number;
 }
@@ -153,11 +155,18 @@ export function deleteTelegramReadingArticleApi(id: number) {
 export function publishTelegramReadingArticleApi(
   id: number,
   expectedUpdatedAt: string,
+  expectedTelegramBotId: string,
 ) {
   return requestBotApi<TelegramReadingArticle>(
     `${articlePath}${id}/publish/`,
-    { data: { expected_updated_at: expectedUpdatedAt }, method: 'POST' },
-    ['expected_updated_at'],
+    {
+      data: {
+        expected_telegram_bot_id: expectedTelegramBotId,
+        expected_updated_at: expectedUpdatedAt,
+      },
+      method: 'POST',
+    },
+    ['expected_updated_at', 'expected_telegram_bot_id'],
   );
 }
 
@@ -168,7 +177,13 @@ export function grantTelegramReadingArticleApi(
   return requestBotApi<TelegramReadingGrantResult>(
     `${articlePath}${id}/grant/`,
     { data: payload, method: 'POST' },
-    ['user', 'duration_minutes', 'request_id', 'non_field_errors'],
+    [
+      'user',
+      'duration_minutes',
+      'request_id',
+      'expected_telegram_bot_id',
+      'non_field_errors',
+    ],
   );
 }
 
