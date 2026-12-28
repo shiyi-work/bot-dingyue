@@ -249,6 +249,134 @@ it('编辑时按需打开客服和充值设置，独立保存收款并保留机�
   );
 });
 
+async function openLastBot(filter: '启停' | '搜索') {
+  const first = Array.from({ length: 20 }, (_, index) => ({
+    ...bot,
+    id: index + 10,
+    name: `测试 ${index + 1}`,
+  }));
+  const { host } = await mountList([]);
+  api.getTelegramBotsApi
+    .mockResolvedValueOnce({ count: 21, results: first })
+    .mockResolvedValueOnce({ count: 21, results: [bot] })
+    .mockImplementation(async ({ page }) => {
+      if (page > 1) throw new BotApiError(404, '无效页码');
+      return { count: first.length, results: first };
+    });
+  if (filter === '启停') {
+    const select = host.querySelector('.ant-select-selector');
+    if (!select) throw new Error('找不到启停筛选');
+    select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    const enabled = await vi.waitFor(() => {
+      const option = [
+        ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
+      ].find((item) => item.textContent?.trim() === '配置启动');
+      if (!option) throw new Error('找不到配置启动选项');
+      return option;
+    });
+    enabled.click();
+  } else {
+    const search = host.querySelector<HTMLInputElement>(
+      'input[aria-label="搜索机器人"]',
+    );
+    if (!search) throw new Error('找不到机器人搜索框');
+    search.value = '测试';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    button('搜索', host).click();
+  }
+  const second = await vi.waitFor(() => {
+    const page = host.querySelector<HTMLElement>('.ant-pagination-item-2');
+    if (!page) throw new Error('找不到第二页');
+    return page;
+  });
+  second.click();
+  await vi.waitFor(() =>
+    expect(host.querySelector('tbody')?.textContent).toContain(bot.name),
+  );
+  return { editor: await openEditor(host), host };
+}
+
+async function stopInEditor(editor: HTMLElement) {
+  const start = editor.querySelector<HTMLButtonElement>(
+    'button[aria-label="启动配置"]',
+  );
+  if (!start) throw new Error('找不到启停配置');
+  start.click();
+  await nextTick();
+  api.updateTelegramBotApi.mockResolvedValueOnce({
+    ...bot,
+    enabled: false,
+    updated_at: '2026-01-13T05:01:00Z',
+  });
+  button('保存机器人', editor).click();
+  await vi.waitFor(() =>
+    expect(api.updateTelegramBotApi).toHaveBeenCalledExactlyOnceWith(bot.id, {
+      enabled: false,
+      expected_updated_at: bot.updated_at,
+    }),
+  );
+}
+
+it('按配置启动筛选，编辑停用末页唯一机器人后直接回到上一页', async () => {
+  const { host, editor } = await openLastBot('启停');
+  await stopInEditor(editor);
+  await vi.waitFor(() =>
+    expect(host.querySelector('tbody')?.textContent).toContain('测试 1'),
+  );
+  expect(
+    api.getTelegramBotsApi.mock.calls.map(([query]) => query.page),
+  ).toEqual([1, 1, 2, 1]);
+  expect(api.getTelegramBotsApi).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: true, page: 1 }),
+    expect.objectContaining({ pageHandlesError: true }),
+  );
+  expect(host.querySelector('tbody')?.textContent).not.toContain(bot.name);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('编辑改名后搜索末页失效时，保留关键词回到首页重查一次', async () => {
+  const { host, editor } = await openLastBot('搜索');
+  const name = editor.querySelector<HTMLInputElement>(
+    'input[placeholder="例如：主服务机器人"]',
+  );
+  if (!name) throw new Error('找不到机器人名称');
+  name.value = '新名称';
+  name.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+  api.updateTelegramBotApi.mockResolvedValueOnce({
+    ...bot,
+    name: name.value,
+    updated_at: '2026-01-13T05:01:00Z',
+  });
+  button('保存机器人', editor).click();
+  await vi.waitFor(() =>
+    expect(host.querySelector('tbody')?.textContent).toContain('测试 1'),
+  );
+  expect(
+    api.getTelegramBotsApi.mock.calls.map(([query]) => query.page),
+  ).toEqual([1, 1, 2, 2, 1]);
+  expect(api.getTelegramBotsApi).toHaveBeenLastCalledWith(
+    expect.objectContaining({ search: '测试', page: 1 }),
+    expect.objectContaining({ pageHandlesError: true }),
+  );
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('编辑停用后刷新失败时，保留回执确认的停止配置并禁止重新启动', async () => {
+  const { host } = await mountList();
+  const editor = await openEditor(host);
+  api.getTelegramBotsApi.mockRejectedValueOnce(new BotApiError(503, '不可用'));
+  await stopInEditor(editor);
+  await vi.waitFor(() =>
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      '不可用',
+    ),
+  );
+  expect(host.querySelector('tbody')?.textContent).toContain('配置停止');
+  expect(button('启动', host).disabled).toBe(true);
+});
+
 it('新增机器人时没有客服和充值设置入口', async () => {
   const { host } = await mountList([]);
   const editor = await openEditor(host, '新增机器人');

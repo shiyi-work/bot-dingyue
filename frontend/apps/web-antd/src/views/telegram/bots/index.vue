@@ -22,7 +22,7 @@ import {
 } from 'ant-design-vue';
 import dayjs from 'dayjs';
 
-import { botApiErrorMessage } from '#/api/bot-api-error';
+import { BotApiError, botApiErrorMessage } from '#/api/bot-api-error';
 import {
   cloneTelegramBotApi,
   deleteTelegramBotApi,
@@ -65,6 +65,8 @@ const {
       { pageHandlesError: true, signal },
     ),
   {
+    isInvalidPage: (error) =>
+      error instanceof BotApiError && error.status === 404,
     reportRefreshErrors: true,
     retainOnError: true,
   },
@@ -136,7 +138,8 @@ function asTelegramBot(record: unknown) {
   return record as TelegramBot;
 }
 
-async function refreshUpdatedBot(updated: TelegramBot) {
+async function refreshUpdatedBot(updated?: TelegramBot) {
+  if (!updated) return loadData();
   if (
     enabledFilter.value &&
     (enabledFilter.value === 'enabled') !== updated.enabled
@@ -424,7 +427,7 @@ const resuming = useBotListAutoRefresh(refresh, cancelRefresh);
       ref="editorModal"
       :can-manage="auth.can('bots.manage')"
       :can-start="!failure"
-      :on-saved="loadData"
+      :on-saved="refreshUpdatedBot"
     />
   </ManagementPage>
 </template>

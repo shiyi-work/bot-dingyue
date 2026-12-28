@@ -137,6 +137,10 @@ const channels = reactive(
   }),
 );
 const channelId = computed(() => channels.selected?.value);
+// 路由指定了频道时，只有精确核对成功才能显示列表或写入入口。
+const channelUnresolved = computed(
+  () => route.query.channel !== undefined && !channelId.value,
+);
 
 const articles = useReadingList<TelegramReadingArticle>(
   getTelegramReadingArticlesApi,
@@ -290,7 +294,7 @@ function useReadingList<T extends { bot: number; channel: number }>(
     async (page, signal) => {
       const bot = botId.value;
       const channel = channelId.value;
-      if (!bot || !allowed.value)
+      if (!bot || !allowed.value || channelUnresolved.value)
         return { count: 0, next: null, previous: null, results: [] };
       const result = await query(
         { ...page, bot, ...(channel ? { channel } : {}) },
@@ -658,7 +662,7 @@ async function restore() {
   if (current !== request || !botId.value) return;
   grantBotIdentity.value = String(resolvedBot?.telegram_id ?? '');
   await channels.resolve(route.query.channel);
-  if (current !== request) return;
+  if (current !== request || channelUnresolved.value) return;
   await Promise.all([loadSettings(), articles.load(), rewards.load()]);
 }
 
@@ -701,7 +705,13 @@ watch(
             @search="bots.search"
             @load-more="bots.loadMore"
           />
-          <template v-if="activeTab === 'articles' || activeTab === 'rewards'">
+          <template
+            v-if="
+              activeTab === 'articles' ||
+              activeTab === 'rewards' ||
+              channelUnresolved
+            "
+          >
             <span class="font-medium">来源频道</span>
             <EntitySelect
               class="entity-select"
@@ -711,22 +721,49 @@ watch(
               :has-more="channels.hasMore"
               :disabled="!botId"
               allow-clear
-              placeholder="全部频道"
+              :placeholder="channelUnresolved ? '请选择频道' : '全部频道'"
               @select="selectChannel"
               @search="channels.search"
               @load-more="channels.loadMore"
             />
           </template>
-          <Button v-if="canManage && botId" type="primary" @click="openCreate">
+          <Button
+            v-if="canManage && botId && !channelUnresolved"
+            type="primary"
+            @click="openCreate"
+          >
             新建文章
           </Button>
         </div>
         <p v-if="!botId" class="mt-4 text-sm text-muted-foreground">
           选择机器人后即可管理文章、设置付费商品和查看积分流水。
         </p>
+        <Alert
+          v-else-if="channelUnresolved && channels.error"
+          class="mt-4"
+          type="warning"
+          show-icon
+          :message="
+            channels.error === 'invalid'
+              ? '指定的频道无效或不属于当前机器人，请重新选择。'
+              : '暂时无法核对来源频道，请重试或重新选择。'
+          "
+        >
+          <template #action>
+            <Button
+              v-if="channels.error === 'unavailable'"
+              size="small"
+              @click="restore"
+              >重新核对频道</Button
+            >
+            <Button size="small" type="link" @click="selectChannel(undefined)"
+              >查看全部频道</Button
+            >
+          </template>
+        </Alert>
       </Card>
 
-      <template v-if="botId">
+      <template v-if="botId && !channelUnresolved">
         <Tabs v-model:active-key="activeTab">
           <Tabs.TabPane key="articles" tab="文章管理">
             <Card>

@@ -2,7 +2,7 @@
 
 ## 基线与门槛
 
-首轮基线为 `main@c5183dc`（v0.9.9 加上并发扫块、限流换 Key 和重定向凭据保护）。v1.0.0 候选还纳入主线 `3e4aae7` 的常驻逐块扫描和启动积压规则。每轮以实际候选 SHA 为证据索引。适用范围包括 Django API、Vben、Telegram Bot 与个人账号、客服、TRON 订阅和通知、商城、SQLite、MySQL、Redis、Fuwu 制品及 Docker 托管部署。 [后端 API 契约](backend-api.md) · [版本记录](version-record.md)
+本仓库使用独立的 bot-dingyue 版本序列，首个正式版本为 `v0.0.1`。每轮以实际候选 SHA 为证据索引。适用范围包括 Django API、Vben、Telegram Bot 与个人账号、客服、TRON 订阅和通知、商城、SQLite、MySQL、Redis、GitHub 发行制品及 Docker 托管部署。 [后端 API 契约](backend-api.md) · [版本记录](version-record.md)
 
 | 门槛 | 通过条件 |
 | --- | --- |
@@ -10,7 +10,9 @@
 | 对外发布 | 同一候选 SHA 的离线回归、制品核对、托管部署冒烟和真实 Telegram Bot、Telethon、TRONGrid 联调通过。权限、凭据、账本、游标、数据完整性和回退缺陷阻塞发布。 |
 | 公开部署 | 正式认证和授权生效，匿名与越权访问按 [后台权限矩阵](access-control-matrix.md) 拒绝。逐角色验收通用 API、版本管理、客服、运行连接和商城审核，并在正式 HTTPS 入口确认登录、Cookie 和 CSRF。 |
 
-验证阅读订阅时，覆盖机器人换绑、频道授权隔离、未绑定商品、旧报价换绑后拒绝扣款，以及从订阅中心选套餐、报价、确认、重放和跨频道阅读。所有 Telegram 会员状态和账款都使用模拟传输与测试数据。
+验证阅读订阅时，覆盖机器人换绑、频道授权隔离、未绑定商品、旧报价换绑后拒绝扣款，以及从订阅中心选套餐、报价、确认、重放和跨频道阅读。已交付后解绑并重试原报价时，核对返回原单且余额、库存与有效期不变。所有 Telegram 会员状态和账款都使用模拟传输与测试数据。
+
+验证限时阅读时，覆盖停用与快速停启后禁止发帖、旧版预览与跨窗口编辑冲突、未确认授权在同一标签页切换频道或刷新后复用原编号。频道参数无效时不查全部频道。筛选启动中的机器人，编辑停用末页最后一条后应回到有效页。
 
 ## 环境与执行入口
 
@@ -35,12 +37,13 @@ export SQLITE_NAME="$bot_test_dir/bot.sqlite3"
 uv run --no-sync python manage.py test botcore.tests
 uv run --no-sync python manage.py check
 uv run --no-sync python manage.py makemigrations --check --dry-run
-uv run --no-sync python -m unittest discover -s scripts -p 'test_*fuwu_release.py'
-PYTHONPATH=deployment uv run --no-sync python manage.py test deployment.tests
+uv run --no-sync python -m unittest discover -s scripts -p 'test_*.py'
+uv pip install --target "$bot_test_dir/deploy" gunicorn==27.0.1 whitenoise==6.12.0
+PYTHONPATH="deployment:$bot_test_dir/deploy" uv run --no-sync python manage.py test deployment.tests
 bash -n scripts/start-dev.sh
 ```
 
-MySQL 在隔离的 8.4 服务中设置 `DATABASE_URL`，为测试账号授予隔离业务库和临时 Django 测试库的权限。执行 `uv sync --locked --extra mysql`，再用 `uv run --no-sync python manage.py` 依次运行 `migrate --noinput`、`check --database default` 和 `test botcore.tests --noinput`。CI 使用 Python 3.12。 [CI 工作流](../.github/workflows/ci.yml) · [SQLite 到 MySQL 迁移](../README.md#将已有-sqlite-实例迁到-mysql)
+MySQL 在隔离的 8.4 服务上确认服务端、业务库和测试库均使用 `utf8mb4`，设置 `DATABASE_URL`，为测试账号授予隔离业务库和临时 Django 测试库的权限。执行 `uv sync --locked --extra mysql`，再用 `uv run --no-sync python manage.py` 依次运行 `migrate --noinput`、`check --database default` 和 `test botcore.tests --noinput`。CI 使用 Python 3.12。 [CI 工作流](../.github/workflows/ci.yml) · [SQLite 到 MySQL 迁移](../README.md#将已有-sqlite-实例迁到-mysql)
 
 前端使用 Node `22.22.0`、pnpm `10.33.0`，在 `frontend/` 运行以下命令。完整 Vitest 不加路径过滤。CI 中的定向测试仅覆盖其中一部分。[Vitest 配置](../frontend/vitest.config.ts)排除了 `e2e/`，浏览器验收另行记录。
 
@@ -109,16 +112,16 @@ pnpm --filter @vben/web-antd build
 | OPS-01 | 启动器、日志和生产配置 | 验证端口回退与耗尽、IPv4 与 IPv6 回环代理、迁移失败、同库锁与接管、信号退出清理、日志热开关及最近 1,000 条保留。写日志失败保留原响应。生产拒绝 DEBUG、缺失签名密钥或加密密钥，日志和错误响应省略合成凭据及消息正文。 |
 | AUTH-01 | 正式后台会话与角色 | 按权限矩阵验证匿名、停用、撤组、只读、运营、商城审核及超管的合法与越权请求。验证登录和注销的 CSRF、受限页面直达、运营混合字段拒绝、审核员越权改账拒绝、旧 Django 模型权限无法扩大正式后台授权。 |
 | AUTH-02 | 正式后台密码登录限流 | 验证四个登录入口共用账号、直接来源及实例额度，客户端转发头无法绕过额度。覆盖多进程计数、过期、`429` 和 `Retry-After`、计数文件不可用的 `503`，以及正常会话、CSRF 和注销。演练旧版本会话在升级和回退后继续使用。 |
-| REL-01 | Fuwu 打包和安装 | 校验同一候选 SHA 的 manifest、摘要、版本、归档、锁文件和静态站点。用本地制品验证员工超管可在 Vben 充值详情处理隔离历史申请，旧模板仅用于兼容历史包，核对重复发布、损坏制品拒绝和失败重跑。 |
-| REL-02 | Docker 升级、回退和恢复 | 从 `1.3.0` 升至 `2.3.0`，核对旧申请订单号与审核入账，再用合成固化凭证重复核对自动订单。用合成的 `2.3.1` 升级和回退，验证同迁移图保留 +888 直达按钮、三级预设、无 4 号码的美元阈值与已提醒状态、资源监听子按钮和上级、实时 U 价按钮、回调文案、二级菜单、键盘摘要、目录、新旧私聊标记、两笔独立入账和待发通知。验证拒绝回退至 `2.2.0`、`2.1.0`、`2.0.0`、`1.9.0`、`1.8.0`、`1.7.0`、`1.6.0`、`1.5.1`、`1.5.0`、`1.4.0`、`1.3.0`、`1.2.0`、`1.1.0`、`1.0.2`、`1.0.0`、`0.8.1`，覆盖损坏制品、迁移与健康失败以及切换中重启。验证 SQLite 健康检查、浏览器重连、会话和后台进程恢复。切回旧 SQL 版前停扫块与投递，保全已提交的 Redis 与账本。 |
+| REL-01 | 独立打包和安装 | 校验同一候选 SHA 的 manifest、摘要、版本、归档、锁文件和静态站点。用本地制品验证员工超管可在 Vben 充值详情处理隔离历史申请，旧模板仅用于兼容历史包，核对重复发布、损坏制品拒绝和失败重跑。 |
+| REL-02 | Docker 升级、回退和恢复 | 使用[当前托管验收矩阵](managed-deployment.md#本地-docker-验收)。本轮从合成基线 `0.0.0` 维护升级到 `0.0.1`，验证同图升级回退、拒绝退至旧图、损坏归档及迁移失败恢复。核对历史申请、自动订单、余额、流水、通知、按钮、订阅与用户计数。复验切换中重启、健康检查失败、浏览器重连、会话和任务恢复。持久 Redis 另做配对恢复，停写后保全账本和已提交的通知。 |
 
 ## 对外发布实测
 
 本轮由本人按[专用测试 Bot 联网验收](test-bot-acceptance.md)独立操作。仅记录脱敏结论，身份匹配、首次轮询、本人收发和按钮回调分开核对。无凭证的 HTTPS 连通或模拟回包不能证明实发成功。该手册限独占的私聊测试 Bot，以下发布门槛涉及的测试群和其他服务须另行隔离验收。
 
-1. 在隔离 SQLite 卷执行 Docker 浏览器冒烟，使用实际候选归档验证最新发布到候选的升级。记录冒烟脚本输出的候选提交和归档 SHA256，与独立发行打包的结果核对。独立 MySQL 部署按数据库备份和迁移流程演练。保留健康检查和恢复证据。 [Docker 托管部署](managed-deployment.md)
+1. 在隔离 SQLite 卷执行 Docker 浏览器冒烟，按当前托管验收矩阵使用实际候选归档验证升级。记录冒烟脚本输出的候选提交和归档 SHA256，与独立发行打包的结果核对。独立 MySQL 部署按数据库备份和迁移流程演练。保留健康检查和恢复证据。 [Docker 托管部署](managed-deployment.md)
 2. 用专用测试 Bot、私聊和测试群验证轮询、欢迎、按钮、客服媒体与回复及通知。用测试账号验证验证码、二级密码和会话检查。用 TRONGrid 读取测试地址、资源和已有区块，与独立只读来源核对高度、交易和金额。商城审批使用合成资金样本，真实链上验收限于读取。
-3. 以上发布门槛通过后，按 Fuwu 发行流程操作。正式发布后以只读方式复核版本化 manifest 和 `stable` 指针，确认指向审核过的制品。 [Fuwu 发行流程](fuwu-release.md)
+3. 以上发布门槛通过后，仅在获准发版时按[独立发布流程](fuwu-release.md)操作。正式发布后只读核对两端标签、Release、manifest 和逐文件 SHA256。
 
 ## 证据与关闭标准
 

@@ -100,7 +100,7 @@ function matchesSave(
 }
 
 export function useBotEditor(
-  onSaved: () => Promise<void>,
+  onSaved: (updated?: TelegramBot) => Promise<void>,
   canManage: () => boolean = () => true,
   moduleEnabled: (key: string) => boolean = () => true,
   canStart: () => boolean = () => true,
@@ -182,6 +182,7 @@ export function useBotEditor(
       return;
     }
 
+    let updated: TelegramBot | undefined;
     const target = editingBot.value;
     const manage = canManage();
     const token = tokenInput.value.trim();
@@ -215,11 +216,11 @@ export function useBotEditor(
         };
         omitDisabledFields(changes);
         if (Object.keys(changes).length > 0) {
-          const saved = await updateTelegramBotApi(target.id, {
+          updated = await updateTelegramBotApi(target.id, {
             ...changes,
             expected_updated_at: target.updated_at,
           });
-          if (!matchesSave(saved, changes, target)) {
+          if (!matchesSave(updated, changes, target)) {
             requireReload('保存回执与本次修改不一致。');
             return;
           }
@@ -266,7 +267,7 @@ export function useBotEditor(
     }
     closeEditor();
     try {
-      await onSaved();
+      await onSaved(updated);
     } catch {
       message.warning('列表刷新失败，请手动刷新核对，勿重复提交');
     }

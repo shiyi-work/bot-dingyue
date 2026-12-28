@@ -27,7 +27,7 @@ import { useBotEditor } from './use-bot-editor';
 const { canManage, canStart, onSaved } = defineProps<{
   canManage: boolean;
   canStart: boolean;
-  onSaved: () => Promise<void>;
+  onSaved: (updated?: TelegramBot) => Promise<void>;
 }>();
 
 const welcomeVariables = [

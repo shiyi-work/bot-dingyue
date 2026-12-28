@@ -27,6 +27,7 @@ from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.services import (
     ShopError,
     ShopOwner,
+    delivered_quote_order,
     format_sun,
     list_subscriptions,
     place_order,
@@ -45,6 +46,7 @@ QUOTE_LIFETIME = timedelta(minutes=10)
 QUOTE_CLEANUP_LIMIT = 50
 CALLBACK_PATTERN = re.compile(r"shop:([1-9][0-9]{0,18}):([a-z]{1,10})(?::([0-9a-f]+))?(?::([0-9]{1,2}))?")
 PAGE_ACTIONS = {"products", "orders", "recharges", "subs"}
+READING_OFFER_MODULES = ("reading", "commerce", "products", "subscriptions")
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,7 @@ def subscription_product_key(product: ShopProduct) -> dict[str, str] | None:
 
 
 def _reading_offer(owner: ShopOwner, product_id: int) -> bool:
-    return module_enabled("reading", "commerce", "products", "subscriptions") and TelegramReadingSettings.objects.filter(
+    return module_enabled(*READING_OFFER_MODULES) and TelegramReadingSettings.objects.filter(
         bot_id=owner.bot_id, bot__telegram_id=owner.telegram_bot_id, paid_product_id=product_id,
         paid_product__bot_id=owner.bot_id, paid_product__subscription_days__gt=0, paid_product__service__isnull=True,
     ).exists()
@@ -332,6 +334,16 @@ def _confirm_order(owner: ShopOwner, button: TelegramBotButton, quote_id: UUID) 
         return menu_reply(owner.telegram_user_id, "报价已失效，请重新选择商品。", [back])
     # commit 入口与阅读配置写入在同一事务内先锁机器人。报价来源只从数据库读取。
     if quote.reading_required and not _reading_offer(owner, quote.product_id):
+        # 套餐解绑不能抹去原订单，但也不能借旧报价续订或恢复该套餐的阅读权限。
+        if module_enabled(*READING_OFFER_MODULES):
+            previous = delivered_quote_order(owner, quote)
+            if previous is not None:
+                return menu_reply(
+                    owner.telegram_user_id,
+                    f"原订单已交付，本次未重复扣款。\n订单号：{previous.public_id.hex}\n"
+                    "阅读套餐已变更，请发送 /subscribe 重新查看。",
+                    [back], codes=(previous.public_id.hex,),
+                )
         return menu_reply(owner.telegram_user_id, "阅读套餐已变更，本次未扣款。请发送 /subscribe 重新查看。")
     # 关停订阅前生成的报价仍可能有效，扣款前必须按原报价类型复核。
     if quote.subscription_days and not module_enabled("subscriptions"):

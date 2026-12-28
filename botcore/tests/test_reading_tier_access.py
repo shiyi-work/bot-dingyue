@@ -11,6 +11,7 @@ from django.test import TransactionTestCase
 
 from botcore.bot.updates import handle_update
 from botcore.commerce.models import ShopOrder, ShopProduct, ShopSubscription
+from botcore.commerce.quotes import ShopQuote
 from botcore.commerce.services import ShopOwner, credit_balance, place_order
 from botcore.models import (
     ModuleSwitch,
@@ -202,6 +203,65 @@ class ReadingTierAccessTests(TransactionTestCase):
         self.assertNotIn(code, records.content.decode())
         [record] = records.json()["results"]
         self.assertEqual((record["kind"], record["status"]), ("product", "redeemed"))
+
+    def test_reading_purchase_replays_original_receipt_after_lost_reply_and_unbinding(self):
+        # 保留再买一份的余额和库存，不能靠缺钱或售罄阻止重复交易。
+        self.product.stock = 2
+        self.product.save(update_fields=["stock"])
+        owner = ShopOwner(self.bot.pk, self.bot.telegram_id, self.user.telegram_id)
+        credit_balance(owner, currency="USDT", amount_sun=self.product.price_sun, reference=str(uuid4()))
+        _, _, commit = self._quote_reading()
+        with patch.object(self.transport, "send_message", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            handle_update(commit, self.transport, self.bot)
+        order = ShopOrder.objects.get()
+        self.assertEqual(order.status, ShopOrder.Status.DELIVERED)
+        self.settings.paid_product = None
+        self.settings.save(update_fields=["paid_product"])
+        # 再点原按钮是新的 Telegram 更新，不能依赖上次的更新回执。
+        for _ in range(2):
+            retry = click(next(self.ids), commit["callback_query"]["data"])
+            handle_update(retry, self.transport, self.bot)
+            text = self.transport.messages[-1][1]
+            self.assertIn(order.public_id.hex, text)
+            self.assertIn("未重复扣款", text)
+            self.assertIn("套餐已变更", text)
+        self.assertEqual(ShopOrder.objects.count(), 1)
+        account = self.bot.shop_accounts.get()
+        self.assertEqual(account.usdt_balance_sun, self.product.price_sun)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.stock, 1)
+        self.assertEqual(account.ledger_entries.filter(kind="order").count(), 1)
+        self.assertEqual(ShopSubscription.objects.get().expires_at, self.now + timedelta(days=30))
+        self._view(self.first["paid"], allowed=False)
+
+    def test_unbound_reading_receipt_requires_original_owner_bot_terms_and_valid_quote(self):
+        _, _, commit = self._quote_reading()
+        handle_update(commit, self.transport, self.bot)
+        order = ShopOrder.objects.get()
+        self.settings.paid_product = None
+        self.settings.save(update_fields=["paid_product"])
+
+        def reject(user=101):
+            self.transport.messages.clear()
+            retry = click(next(self.ids), commit["callback_query"]["data"], user=user)
+            handle_update(retry, self.transport, self.bot)
+            self.assertNotIn(order.public_id.hex, str(self.transport.messages))
+            self.assertEqual(ShopOrder.objects.count(), 1)
+
+        reject(user=202)
+        ModuleSwitch.objects.filter(key="reading").update(enabled=False)
+        reject()
+        ModuleSwitch.objects.filter(key="reading").update(enabled=True)
+        ShopQuote.objects.filter(pk=order.request_id).update(quantity=2)
+        reject()
+        ShopQuote.objects.filter(pk=order.request_id).update(quantity=1)
+        self.clock.return_value += timedelta(minutes=10)
+        reject()
+        self.clock.return_value = self.now
+        TelegramBot.objects.filter(pk=self.bot.pk).update(telegram_id=7002)
+        reject()  # 旧轮询仍持有原身份。
+        self._rotate_identity()
+        reject()
 
     def test_changing_paid_product_invalidates_old_menu_quantity_and_confirmation(self):
         pending = self._quote_reading()

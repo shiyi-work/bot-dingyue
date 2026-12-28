@@ -10,6 +10,7 @@ from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 from botcore.commerce.models import (
     MAX_SUBSCRIPTION_DAYS, ShopAccount, ShopCurrency, ShopLedgerEntry, ShopOrder, ShopProduct, ShopSubscription,
 )
+from botcore.commerce.quotes import ShopQuote
 from botcore.models import TelegramBot, TelegramUser
 from botcore.modules import module_enabled
 from botcore.subscriptions.models import SubscriptionService
@@ -122,6 +123,34 @@ def list_ledger_entries(owner: ShopOwner) -> QuerySet[ShopLedgerEntry]:
 
 def get_order(owner: ShopOwner, public_id: UUID) -> ShopOrder | None:
     return list_orders(owner).filter(public_id=public_id).first()
+
+
+def _matches_balance_order(
+    order: ShopOrder, *, product_id: int, product_name: str, quantity: int, currency: str, price_sun: int,
+    subscription_days: int, service_id: int | None, reminder_limit: int,
+) -> bool:
+    return order.payment_channel == ShopOrder.PaymentChannel.BALANCE and (
+        order.product_id, order.product_name, order.quantity, order.currency, order.unit_price_sun,
+        order.subscription_days, order.service_id, order.reminder_limit,
+    ) == (
+        product_id, product_name, quantity, currency, price_sun, subscription_days, service_id, reminder_limit,
+    )
+
+
+def delivered_quote_order(owner: ShopOwner, quote: ShopQuote) -> ShopOrder | None:
+    """仅查询当前身份下原报价已交付的余额订单，不建立账户或发起新购买。"""
+    order = list_orders(owner).filter(
+        request_id=quote.pk, status=ShopOrder.Status.DELIVERED, account__user_id=quote.user_id,
+        account__bot__enabled=True, account__bot__telegram_id=owner.telegram_bot_id,
+        account__telegram_bot_id=quote.telegram_bot_id,
+    ).first()
+    if order is not None and _matches_balance_order(
+        order, product_id=quote.product_id, product_name=quote.product_name, quantity=quote.quantity,
+        currency=quote.currency, price_sun=quote.price_sun, subscription_days=quote.subscription_days,
+        service_id=quote.service_id, reminder_limit=quote.reminder_limit,
+    ):
+        return order
+    return None
 
 
 def _locked_accounts(owner: ShopOwner) -> QuerySet[ShopAccount]:
@@ -272,12 +301,10 @@ def place_order(
         raise ShopError("insufficient_balance", "储值余额不足，请先提交充值。")
     order = account.orders.filter(request_id=request_id).first()
     if order is not None:
-        if order.payment_channel != ShopOrder.PaymentChannel.BALANCE or (
-            order.product_id, order.product_name, order.quantity, order.currency, order.unit_price_sun,
-            order.subscription_days, order.service_id, order.reminder_limit,
-        ) != (
-            product_id, expected_product_name, quantity, expected_currency, expected_price_sun, expected_subscription_days,
-            expected_service_id, expected_reminder_limit,
+        if not _matches_balance_order(
+            order, product_id=product_id, product_name=expected_product_name, quantity=quantity,
+            currency=expected_currency, price_sun=expected_price_sun, subscription_days=expected_subscription_days,
+            service_id=expected_service_id, reminder_limit=expected_reminder_limit,
         ):
             raise ShopError("order_conflict", "该购买确认已用于其他订单。")
         return order

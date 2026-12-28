@@ -112,6 +112,9 @@ async function mount(
         },
       };
     }
+    if (url === '/groups/345/') {
+      throw { isAxiosError: true, response: { status: 404 } };
+    }
     if (url === '/groups/3/')
       return {
         data: { id: 3, title: '文章频道', bot: 1, group_type: 'channel' },
@@ -573,6 +576,47 @@ function callsTo(url: string) {
     .filter(([call]) => call.url === url)
     .map(([call]) => call);
 }
+
+it.each(['1&channel=345', '1&channel=abc', '2&channel=7'])(
+  '无效频道链接 bot=%s 不会回退到其他频道，明确选择全部后才取消筛选',
+  async (query) => {
+    const router = await mount(undefined, { articles: true });
+    await vi.waitFor(() => expect(pane()?.textContent).toContain('文章1'));
+    request.mockClear();
+    await router.replace(`/admin/reading?bot=${query}`);
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('指定的频道无效'),
+    );
+    expect(callsTo('/reading/articles/')).toHaveLength(0);
+    expect(callsTo('/reading/rewards/')).toHaveLength(0);
+    expect(document.body.textContent).not.toContain('文章1');
+    for (const label of ['编辑', '发布摘要', '删除', '新建文章']) {
+      expect(button(label)).toBeUndefined();
+    }
+    await click('查看全部频道');
+    await vi.waitFor(() => expect(pane()?.textContent).toContain('文章1'));
+    expect(router.currentRoute.value.query.channel).toBeUndefined();
+    for (const url of ['/reading/articles/', '/reading/rewards/']) {
+      expect(callsTo(url)).toHaveLength(1);
+      expect(callsTo(url)[0].params).not.toHaveProperty('channel');
+    }
+  },
+);
+
+it('频道详情暂时不可用时保留筛选，重试成功后只查询指定频道', async () => {
+  const router = await mount(undefined, { paged: true });
+  await vi.waitFor(() => expect(pane()?.textContent).toContain('文章-1-第1页'));
+  request.mockClear();
+  request
+    .mockResolvedValueOnce({ data: { id: 1, name: '阅读机器人' } })
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 503 } });
+  await router.replace('/admin/reading?bot=1&channel=7');
+  await click('重新核对频道');
+  await vi.waitFor(() => expect(pane()?.textContent).toContain('文章-1-第1页'));
+  for (const url of ['/reading/articles/', '/reading/rewards/']) {
+    expect(callsTo(url).map((call) => call.params.channel)).toEqual([7]);
+  }
+});
 
 it(
   '文章和奖励记录独立向服务端翻页，切换机器人和频道后都从第一页显示',
