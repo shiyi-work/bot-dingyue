@@ -113,7 +113,10 @@ async function mount(
       };
     }
     if (url === '/groups/345/') {
-      throw { isAxiosError: true, response: { status: 404 } };
+      throw Object.assign(new Error('频道不存在'), {
+        isAxiosError: true,
+        response: { status: 404 },
+      });
     }
     if (url === '/groups/3/')
       return {
