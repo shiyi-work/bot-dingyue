@@ -78,10 +78,16 @@ class ReadingArticleVersionSerializer(serializers.Serializer):
 
 class ReadingPublicationSerializer(ReadingArticleVersionSerializer):
     expected_telegram_bot_id = TelegramIdField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
+    expected_channel_telegram_id = TelegramIdField(min_value=-MAX_TELEGRAM_IDENTIFIER, max_value=-1)
 
     def validate_expected_telegram_bot_id(self, value):
         if value != self.instance.bot.telegram_id:
             raise ReadingArticleConflict("机器人身份已变更，请刷新后重新核对。")
+        return value
+
+    def validate_expected_channel_telegram_id(self, value):
+        if value != self.instance.channel.telegram_id:
+            raise ReadingArticleConflict("目标频道已变更，请刷新后重新核对。")
         return value
 
 

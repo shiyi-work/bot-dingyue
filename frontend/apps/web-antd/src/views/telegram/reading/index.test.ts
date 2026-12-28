@@ -161,7 +161,7 @@ async function mount(
             bot,
             bot_name: '阅读机器人',
             channel: 3,
-            channel_telegram_id: '-100000000000007',
+            channel_telegram_id: '-9007199254740993',
             channel_title: '文章频道',
             enabled: true,
             id: i + 1,
@@ -309,7 +309,7 @@ it('三层独立显示，仅积分文章允许手工授权，编辑时提交所�
   await vi.waitFor(() => {
     const dialog = document.querySelector('[role="dialog"]');
     expect(dialog?.textContent).toContain('阅读机器人 · #1');
-    expect(dialog?.textContent).toContain('文章频道 · -100000000000007');
+    expect(dialog?.textContent).toContain('文章频道 · -9007199254740993');
     expect(dialog?.querySelector('[aria-label="选择频道"]')).toBeNull();
     expect(dialog?.querySelector('[aria-label="选择机器人"]')).toBeNull();
   });
@@ -432,6 +432,7 @@ it.each(['发布摘要', '删除'])(
     if (action === '发布摘要') {
       const preview = document.querySelector('.ant-modal-confirm-content');
       expect(preview?.textContent).toContain('文章频道');
+      expect(preview?.textContent).toContain('-9007199254740993');
       expect(preview?.textContent).toContain('文章1');
       expect(preview?.textContent).toContain('确认用的第二行');
       expect(preview?.textContent).not.toContain('超长部分');
@@ -446,6 +447,7 @@ it.each(['发布摘要', '删除'])(
     expect(request.mock.calls.filter(([c]) => c.method)).toHaveLength(1);
     if (action === '发布摘要') {
       expect(callsTo('/reading/articles/1/publish/')[0].data).toEqual({
+        expected_channel_telegram_id: '-9007199254740993',
         expected_telegram_bot_id: '7001',
         expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
       });

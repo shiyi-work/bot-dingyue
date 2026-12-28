@@ -457,6 +457,7 @@ class TelegramReadingTests(TestCase):
         url = f"/api/reading/articles/{self.article.pk}/"
         version = {
             "expected_updated_at": self.article.updated_at.isoformat(),
+            "expected_channel_telegram_id": str(self.channel.telegram_id),
             "expected_telegram_bot_id": str(self.bot.telegram_id),
         }
         with patch.object(TelegramBot, "resolve_token", return_value="7001:synthetic-token"), \

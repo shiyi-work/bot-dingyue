@@ -19,7 +19,6 @@ from botcore.bot.transport import (
 from botcore.db_retry import retry_sqlite_write
 from botcore.models import (
     TelegramBot,
-    TelegramBotGroup,
     TelegramGroup,
     TelegramReadingAccess,
     TelegramReadingArticle,
@@ -460,7 +459,13 @@ def _finish_publication(article: TelegramReadingArticle, started: datetime, **re
 def _publication_permitted(article: TelegramReadingArticle, token: str, started: datetime | None = None) -> bool:
     # 领取前与实际发出 HTTP 请求前复核，快速停启或换绑也会撤销旧请求。
     bot = article.bot
-    bindings = enabled_binding(bot).filter(telegram_id=bot.telegram_id)
+    # 频道资料和机器人关联可以在文章版本不变时更新，两次核对都要检查原目标。
+    bindings = enabled_binding(bot).filter(
+        telegram_id=bot.telegram_id,
+        groups__group_id=article.channel_id, groups__group_type=TelegramGroup.GroupType.CHANNEL,
+        groups__group__telegram_id=article.channel.telegram_id,
+        groups__group__group_type=TelegramGroup.GroupType.CHANNEL,
+    )
     if started is not None:
         # 进程挂起超过五分钟后，文章可能已被编辑或由另一请求重新领取。
         if started <= timezone.now() - PUBLICATION_WINDOW:
@@ -468,22 +473,20 @@ def _publication_permitted(article: TelegramReadingArticle, token: str, started:
         bindings = bindings.filter(
             reading_articles__pk=article.pk, reading_articles__enabled=True,
             reading_articles__updated_at=article.updated_at, reading_articles__publication_started_at=started,
+            reading_articles__channel_id=article.channel_id,
+            reading_articles__channel_message_id=article.channel_message_id,
         )
     try:
         current = bindings.first()
     except DatabaseError:
         raise TelegramNetworkDisabled("暂时无法核对机器人状态，已暂停发布。") from None
     if current is None or current.resolve_token() != token:
-        raise PublicationConflict("发布状态或机器人配置已变更，请刷新后重新核对。")
+        raise PublicationConflict("发布状态、机器人配置或目标频道已变更，请刷新后重新核对。")
     return True
 
 
 def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
     """通过 Bot API 只发布摘要和按钮，全文不写入频道。"""
-    if not TelegramBotGroup.objects.filter(
-        bot=article.bot, group=article.channel, group_type=TelegramGroup.GroupType.CHANNEL,
-    ).exists():
-        raise ValueError("该频道尚未被当前机器人记录。")
     bot = article.bot
     if not bot.enabled:
         raise PublicationConflict("机器人已停用，请刷新后重新核对。")

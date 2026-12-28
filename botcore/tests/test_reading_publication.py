@@ -5,6 +5,7 @@ from io import BytesIO
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
+from django.db import transaction
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -38,6 +39,7 @@ class ReadingPublicationTests(TestCase):
 
     def publish(self, version):
         return self.client.post(self.publish_url, {
+            "expected_channel_telegram_id": "-1007001",
             "expected_telegram_bot_id": str(self.bot.telegram_id), **version,
         }, format="json")
 
@@ -46,7 +48,8 @@ class ReadingPublicationTests(TestCase):
         with patch.dict("os.environ", READING_TEST_TOKEN="9007199254740993:synthetic"):
             self.assertEqual(self.publish(self.version).status_code, 409)
             self.assert_not_sent()
-            self.assertEqual(self.client.post(self.publish_url, self.version, format="json").status_code, 400)
+            no_bot = {**self.version, "expected_channel_telegram_id": "-1007001"}
+            self.assertEqual(self.client.post(self.publish_url, no_bot, format="json").status_code, 400)
             self.assert_not_sent()
             actual = {**self.version, "expected_telegram_bot_id": "9007199254740993"}
             self.assertEqual(self.publish(actual).status_code, 200)
@@ -152,6 +155,51 @@ class ReadingPublicationTests(TestCase):
         self.assert_not_sent()
         self.assertEqual(self.publish(self.version).status_code, 200)
         self.http.assert_called_once()
+
+    def test_preview_binds_the_channel_telegram_id_before_claiming(self):
+        intent = {**self.version, "expected_telegram_bot_id": "7001"}
+        self.assertEqual(self.client.post(self.publish_url, intent, format="json").status_code, 400)
+        self.assertEqual(self.publish({**self.version, "expected_channel_telegram_id": "0"}).status_code, 400)
+        TelegramGroup.objects.filter(pk=self.article.channel_id).update(telegram_id=-9007199254740993)
+        for message_id in (None, 73):
+            TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=message_id)
+            self.assertEqual(self.publish(self.version).status_code, 409)
+            self.assert_not_sent(message_id)
+        preview = self.client.get(self.url).data
+        self.assertEqual(preview["channel_telegram_id"], "-9007199254740993")
+        self.assertEqual(self.publish({
+            **self.version, "expected_channel_telegram_id": preview["channel_telegram_id"],
+        }).status_code, 200)
+        self.http.assert_called_once()
+
+    def test_removed_channel_prevents_claiming_publication(self):
+        TelegramBotGroup.objects.filter(bot=self.bot, group_id=self.article.channel_id).delete()
+        with patch("botcore.reading.services._claim_publication") as claim:
+            self.assertEqual(self.publish(self.version).status_code, 409)
+            claim.assert_not_called()
+        self.assert_not_sent()
+
+    def test_channel_changes_before_http_cancel_new_posts_and_edits(self):
+        channel_id = self.article.channel_id
+        channels = TelegramGroup.objects.filter(pk=channel_id)
+        links = TelegramBotGroup.objects.filter(bot=self.bot, group_id=channel_id)
+        # 其他有效频道不能替代原频道的关联。
+        other = TelegramGroup.objects.create(telegram_id=-1007002, group_type="channel")
+        TelegramBotGroup.objects.create(bot=self.bot, group=other, group_type="channel")
+        for message_id in (None, 73):
+            TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=message_id)
+            for change, apply_change in (
+                ("解除关联", links.delete),
+                ("关联类型变化", lambda: links.update(group_type="group")),
+                ("频道类型变化", lambda: channels.update(group_type="supergroup")),
+                ("频道编号变化", lambda: channels.update(telegram_id=-1007003)),
+            ):
+                with self.subTest(message_id=message_id, change=change), transaction.atomic():
+                    self.http.reset_mock()
+                    with patch("botcore.bot.transport.check_telegram_runtime", side_effect=apply_change):
+                        self.assertEqual(self.publish(self.version).status_code, 409)
+                    self.assert_not_sent(message_id)
+                    transaction.set_rollback(True)
 
     def test_rotated_credentials_before_http_do_not_edit_existing_message(self):
         TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=73)

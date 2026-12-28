@@ -443,6 +443,7 @@ function confirmPublish(article: TelegramReadingArticle) {
   const current = request;
   const { id, updated_at: version } = article;
   const identity = telegramBotIdentity.value;
+  const channel = String(article.channel_telegram_id);
   if (!/^[1-9]\d*$/u.test(identity)) {
     message.warning('请先同步机器人的 Telegram 身份，再发布摘要。');
     return;
@@ -452,7 +453,7 @@ function confirmPublish(article: TelegramReadingArticle) {
     content: h('div', [
       h(
         'p',
-        `${article.bot_name} · ${identity} → ${article.channel_title} · ${article.channel_telegram_id}`,
+        `${article.bot_name} · ${identity} → ${article.channel_title} · ${channel}`,
       ),
       h(
         'div',
@@ -474,7 +475,7 @@ function confirmPublish(article: TelegramReadingArticle) {
       )
         return;
       try {
-        await publishTelegramReadingArticleApi(id, version, identity);
+        await publishTelegramReadingArticleApi(id, version, identity, channel);
         if (current !== request) return;
         message.success('文章摘要已发布。');
         await articles.load();

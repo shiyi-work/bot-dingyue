@@ -156,17 +156,23 @@ export function publishTelegramReadingArticleApi(
   id: number,
   expectedUpdatedAt: string,
   expectedTelegramBotId: string,
+  expectedChannelTelegramId: string,
 ) {
   return requestBotApi<TelegramReadingArticle>(
     `${articlePath}${id}/publish/`,
     {
       data: {
+        expected_channel_telegram_id: expectedChannelTelegramId,
         expected_telegram_bot_id: expectedTelegramBotId,
         expected_updated_at: expectedUpdatedAt,
       },
       method: 'POST',
     },
-    ['expected_updated_at', 'expected_telegram_bot_id'],
+    [
+      'expected_updated_at',
+      'expected_telegram_bot_id',
+      'expected_channel_telegram_id',
+    ],
   );
 }
 
