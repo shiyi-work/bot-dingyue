@@ -1,0 +1,144 @@
+"""阅读后台编辑和发布必须对应操作者核对过的文章版本和当前机器人。"""
+
+from datetime import timedelta
+from io import BytesIO
+from unittest.mock import patch
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from botcore.models import ModuleSwitch, TelegramBot, TelegramBotGroup, TelegramGroup, TelegramReadingArticle
+
+
+class ReadingPublicationTests(TestCase):
+    def setUp(self):
+        ModuleSwitch.objects.create(key="reading", enabled=True)
+        self.bot = TelegramBot.objects.create(
+            name="阅读测试", telegram_id=7001, enabled=True, token_env_var="READING_TEST_TOKEN",
+        )
+        channel = TelegramGroup.objects.create(telegram_id=-1007001, group_type="channel")
+        TelegramBotGroup.objects.create(bot=self.bot, group=channel, group_type="channel")
+        self.article = TelegramReadingArticle.objects.create(
+            bot=self.bot, channel=channel, title="原题", summary="原摘要", body="原正文", tier="free",
+        )
+        self.client = APIClient()
+        self.url = f"/api/reading/articles/{self.article.pk}/"
+        self.publish_url = self.url + "publish/"
+        self.version = {"expected_updated_at": self.client.get(self.url).data["updated_at"]}
+        self.edit = {
+            "bot": self.bot.pk, "channel": channel.pk, "title": "改标题", "summary": "原摘要",
+            "body": "原正文", "tier": "free", "enabled": True,
+        }
+        self.enterContext(patch.dict("os.environ", READING_TEST_TOKEN="7001:synthetic-token"))
+        self.http = self.enterContext(patch(
+            "urllib.request.urlopen", side_effect=lambda *a, **kw: BytesIO(b'{"ok":true,"result":{"message_id":612}}'),
+        ))
+        self.network = self.enterContext(patch("botcore.network.network_enabled", return_value=True))
+
+    def publish(self, version):
+        return self.client.post(self.publish_url, version, format="json")
+
+    def assert_not_sent(self, message_id=None):
+        self.http.assert_not_called()
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.channel_message_id, message_id)
+        self.assertIsNone(self.article.publication_started_at)
+        self.assertIsNone(self.article.published_at)
+
+    def test_edit_and_publish_require_a_version_with_timezone(self):
+        for version in ({}, {"expected_updated_at": None}, {"expected_updated_at": "2026-12-01T12:01:02"}):
+            for method in (self.client.patch, self.client.put, self.client.post):
+                with self.subTest(version=version, method=method.__name__):
+                    if method == self.client.post:
+                        response = self.publish(version)
+                    else:
+                        response = method(self.url, {**self.edit, **version}, format="json")
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("expected_updated_at", response.data)
+        self.assert_not_sent()
+        self.assertEqual(self.article.title, "原题")
+
+    def test_stale_edit_cannot_restore_body_tier_or_enabled(self):
+        saved = self.client.patch(self.url, {
+            **self.version, "body": "新正文", "tier": "paid", "enabled": False,
+        }, format="json")
+        self.assertEqual(saved.status_code, 200)
+        for method in (self.client.patch, self.client.put):
+            rejected = method(self.url, {**self.edit, **self.version}, format="json")
+            self.assertEqual(rejected.status_code, 409)
+        self.article.refresh_from_db()
+        self.assertEqual((self.article.title, self.article.body), ("原题", "新正文"))
+        self.assertEqual((self.article.tier, self.article.enabled), ("paid", False))
+
+    def test_stale_confirmation_never_sends_or_edits_an_unseen_summary(self):
+        saved = self.client.patch(self.url, {**self.version, "summary": "新摘要"}, format="json")
+        self.assertEqual(saved.status_code, 200)
+        for message_id in (None, 73):
+            TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=message_id)
+            self.assertEqual(self.publish(self.version).status_code, 409)
+            self.assert_not_sent(message_id)
+
+    def test_success_consumes_version_even_if_the_clock_has_not_advanced(self):
+        with patch("django.utils.timezone.now", return_value=self.article.updated_at):
+            saved = self.client.patch(self.url, {**self.version, "summary": "新摘要"}, format="json")
+            self.assertEqual(saved.status_code, 200)
+            version = {"expected_updated_at": saved.data["updated_at"]}
+            self.assertNotEqual(version, self.version)
+            published = self.publish(version)
+            self.assertEqual(published.status_code, 200)
+            self.assertEqual(published.data["channel_message_id"], 612)
+            self.assertNotEqual(published.data["updated_at"], saved.data["updated_at"])
+            self.assertEqual(self.publish(version).status_code, 409)
+            edit = self.client.patch(self.url, {**version, "title": "滞后编辑"}, format="json")
+            self.assertEqual(edit.status_code, 409)
+            self.http.assert_called_once()
+
+    def test_disabled_or_rebound_bot_cannot_send_or_edit(self):
+        for message_id in (None, 73):
+            TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=message_id)
+            for enabled, telegram_id in ((False, 7001), (True, 7002)):
+                with self.subTest(message_id=message_id, enabled=enabled, telegram_id=telegram_id):
+                    TelegramBot.objects.filter(pk=self.bot.pk).update(enabled=enabled, telegram_id=telegram_id)
+                    self.assertEqual(self.publish(self.version).status_code, 409)
+                    self.assert_not_sent(message_id)
+
+    def test_disable_then_reenable_before_http_revokes_inflight_request(self):
+        def restart():
+            bots = TelegramBot.objects.filter(pk=self.bot.pk)
+            bots.update(enabled=False)
+            bots.update(enabled=True)
+
+        with patch("botcore.bot.transport.check_telegram_runtime", side_effect=restart):
+            self.assertEqual(self.publish(self.version).status_code, 409)
+        self.assert_not_sent()
+        self.assertEqual(self.publish(self.version).status_code, 200)
+        self.http.assert_called_once()
+
+    def test_rotated_credentials_before_http_do_not_edit_existing_message(self):
+        TelegramReadingArticle.objects.filter(pk=self.article.pk).update(channel_message_id=73)
+
+        def rotate():
+            TelegramBot.objects.filter(pk=self.bot.pk).update(token_env_var="READING_REPLACEMENT_TOKEN")
+
+        with patch.dict("os.environ", READING_REPLACEMENT_TOKEN="7001:replacement"), \
+             patch("botcore.bot.transport.check_telegram_runtime", side_effect=rotate):
+            self.assertEqual(self.publish(self.version).status_code, 409)
+        self.assert_not_sent(73)
+
+    def test_replaced_publication_claim_cannot_send_or_clear_newer_claim(self):
+        replacement = self.article.updated_at + timedelta(minutes=6)
+
+        def replace_claim():
+            TelegramReadingArticle.objects.filter(pk=self.article.pk).update(publication_started_at=replacement)
+
+        with patch("botcore.bot.transport.check_telegram_runtime", side_effect=replace_claim):
+            self.assertEqual(self.publish(self.version).status_code, 409)
+        self.http.assert_not_called()
+        self.article.refresh_from_db()
+        self.assertEqual(self.article.publication_started_at, replacement)
+        self.assertIsNone(self.article.channel_message_id)
+
+    def test_network_disabled_still_returns_503_and_releases_claim(self):
+        self.network.return_value = False
+        self.assertEqual(self.publish(self.version).status_code, 503)
+        self.assert_not_sent()

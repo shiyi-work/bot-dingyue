@@ -1,7 +1,16 @@
 from django.db import transaction
+from django.db.models import QuerySet
 
 from botcore.bot.transport import TelegramBotIdentity
 from botcore.models import TelegramBot
+
+
+def enabled_binding(bot: TelegramBot) -> QuerySet[TelegramBot]:
+    """核对在途请求所属的配置，避免在监督循环再次采样前用撤销的身份处理或发送消息。"""
+    return TelegramBot.objects.filter(
+        pk=bot.pk, enabled=True, polling_generation=bot.polling_generation,
+        token_ciphertext=bot.token_ciphertext, token_env_var=bot.token_env_var,
+    )
 
 
 def save_bot_identity(bot: TelegramBot, token: str, identity: TelegramBotIdentity) -> bool:

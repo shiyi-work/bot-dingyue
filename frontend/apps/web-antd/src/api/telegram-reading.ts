@@ -102,6 +102,7 @@ const rewardPath = '/reading/rewards/';
 const articleFields = [
   'bot',
   'channel',
+  'expected_updated_at',
   'tier',
   'title',
   'summary',
@@ -133,7 +134,10 @@ export function createTelegramReadingArticleApi(
 
 export function updateTelegramReadingArticleApi(
   id: number,
-  payload: Partial<TelegramReadingArticlePayload> & { bot: number },
+  payload: Partial<Omit<TelegramReadingArticlePayload, 'channel'>> & {
+    bot: number;
+    expected_updated_at: string;
+  },
 ) {
   return requestBotApi<TelegramReadingArticle>(
     `${articlePath}${id}/`,
@@ -146,10 +150,15 @@ export function deleteTelegramReadingArticleApi(id: number) {
   return requestBotApi<undefined>(`${articlePath}${id}/`, { method: 'DELETE' });
 }
 
-export function publishTelegramReadingArticleApi(id: number) {
-  return requestBotApi<TelegramReadingArticle>(`${articlePath}${id}/publish/`, {
-    method: 'POST',
-  });
+export function publishTelegramReadingArticleApi(
+  id: number,
+  expectedUpdatedAt: string,
+) {
+  return requestBotApi<TelegramReadingArticle>(
+    `${articlePath}${id}/publish/`,
+    { data: { expected_updated_at: expectedUpdatedAt }, method: 'POST' },
+    ['expected_updated_at'],
+  );
 }
 
 export function grantTelegramReadingArticleApi(

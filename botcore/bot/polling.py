@@ -5,9 +5,8 @@ from typing import Any
 from urllib.error import HTTPError
 
 from django.db import DatabaseError, close_old_connections, connections
-from django.db.models import QuerySet
 
-from botcore.bot.identity import save_bot_identity
+from botcore.bot.identity import enabled_binding, save_bot_identity
 from botcore.bot.polling_status import report_polling
 from botcore.bot.transport import (
     TelegramBotAPITransport,
@@ -65,14 +64,6 @@ def _polling_enabled() -> bool:
     return network_enabled("telegram") and module_enabled("telegram")
 
 
-def _enabled_binding(bot: TelegramBot) -> QuerySet[TelegramBot]:
-    """核对在途请求所属的配置，避免在监督循环再次采样前用撤销的身份处理或发送消息。"""
-    return TelegramBot.objects.filter(
-        pk=bot.pk, enabled=True, polling_generation=bot.polling_generation,
-        token_ciphertext=bot.token_ciphertext, token_env_var=bot.token_env_var,
-    )
-
-
 def enabled_bots(bot_ids: list[int] | None) -> list[TelegramBot]:
     """关闭轮询时保留每台机器人的启用配置，由监督循环等待恢复。"""
     if not _polling_enabled():
@@ -103,7 +94,7 @@ class BotPolling:
         revision = generation("run_bot")
 
         def permitted() -> bool:
-            return _enabled_binding(bot).exists() and generation("run_bot") == revision
+            return enabled_binding(bot).exists() and generation("run_bot") == revision
 
         transport = TelegramBotAPITransport(token)
         transport.polling_permitted = permitted
@@ -130,7 +121,7 @@ class BotPolling:
         if not _polling_enabled():
             return None
         # 逐条读取最新单机开关，命令目标优先使用本线程已确认的公开身份。
-        current = _enabled_binding(bot).order_by("pk").first()
+        current = enabled_binding(bot).order_by("pk").first()
         if current is None:
             return None
         if username is not None:
@@ -166,7 +157,7 @@ class BotPolling:
         try:
             if startup_profile is None:
                 close_old_connections()
-                bot = _enabled_binding(poller.bot).order_by("pk").first()
+                bot = enabled_binding(poller.bot).order_by("pk").first()
                 if bot is None or bot.resolve_token() != poller.token or poller.stop_event.is_set():
                     return BOT_IDENTITY_RETRY_INTERVAL
                 identity = transport.get_me()
@@ -201,7 +192,7 @@ class BotPolling:
 
             def permitted() -> bool:
                 return (
-                    not stop_event.is_set() and _enabled_binding(original).exists()
+                    not stop_event.is_set() and enabled_binding(original).exists()
                     and generation("run_bot") == revision
                 )
 

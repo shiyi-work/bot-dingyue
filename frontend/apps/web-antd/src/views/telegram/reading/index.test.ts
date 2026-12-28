@@ -1,4 +1,4 @@
-import { createApp, nextTick, shallowRef } from 'vue';
+import { createApp, h, nextTick, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
 import { message, Modal } from 'ant-design-vue';
@@ -68,11 +68,14 @@ let unmount: () => void;
 
 async function mount(
   beforeFirstBotRead?: (url: string) => Promise<void>,
-  { bound = false, articles = false, paged = false } = {},
+  { bound = false, articles = false, paged = false, keyed = false } = {},
 ) {
   request.mockImplementation(async ({ data, method, params, url }) => {
     if (url === '/bots/1/' || url === '/bots/2/') {
-      return { data: { id: Number(url.split('/')[2]), name: '阅读机器人' } };
+      const id = Number(url.split('/')[2]);
+      return {
+        data: { id, name: '阅读机器人', telegram_id: String(id + 7000) },
+      };
     }
     if (url === '/reading/settings/' && method === 'PATCH') {
       return { data: { ...settings(data.bot), ...data } };
@@ -96,7 +99,7 @@ async function mount(
       };
     }
     if (url === '/reading/articles/1/' && method === 'PATCH')
-      return { data: { ...data, channel: 3, id: 1 } };
+      return { data: { tier: 'points', ...data, channel: 3, id: 1 } };
     if (url === '/reading/articles/' && method === 'POST')
       return { data: { ...data, id: 4 } };
     if (url.endsWith('/grant/') && method === 'POST') {
@@ -109,6 +112,10 @@ async function mount(
         },
       };
     }
+    if (url === '/groups/3/')
+      return {
+        data: { id: 3, title: '文章频道', bot: 1, group_type: 'channel' },
+      };
     if (url === '/groups/7/')
       return {
         data: { id: 7, title: '新来源频道', bot: 1, group_type: 'channel' },
@@ -152,9 +159,10 @@ async function mount(
             channel_title: '文章频道',
             enabled: true,
             id: i + 1,
-            summary: '摘要',
+            summary: '公开摘要第一行\n确认用的第二行',
             tier,
             title: `文章${i + 1}`,
+            updated_at: '2026-12-26T12:34:56.123456+08:00',
           }))
         : [];
       return { data: { count: results.length, results } };
@@ -174,7 +182,11 @@ async function mount(
   await router.push('/admin/reading?bot=1');
   const host = document.createElement('div');
   document.body.append(host);
-  const app = createApp(ReadingPage).use(router);
+  // 与 Vben 默认按完整路径挂载的行为一致，变更筛选时销毁原阅读页。
+  const app = createApp({
+    render: () =>
+      h(ReadingPage, { key: keyed ? router.currentRoute.value.fullPath : 1 }),
+  }).use(router);
   app.mount(host);
   unmount = () => app.unmount();
   return router;
@@ -203,6 +215,7 @@ afterEach(() => {
   document.body.replaceChildren();
   request.mockReset();
   vi.restoreAllMocks();
+  sessionStorage.clear();
   canEditProducts.value = true;
 });
 
@@ -307,7 +320,11 @@ it('三层独立显示，仅积分文章允许手工授权，编辑时提交所�
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ bot: 1, tier: 'paid' }),
+        data: {
+          bot: 1,
+          expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+          tier: 'paid',
+        },
         method: 'PATCH',
         url: '/reading/articles/1/',
       }),
@@ -318,6 +335,34 @@ it('三层独立显示，仅积分文章允许手工授权，编辑时提交所�
   ).not.toHaveProperty('channel');
 });
 
+it('只改标题只提交差异和原始版本，冲突后保留输入且不自动重试', async () => {
+  await mount(undefined, { articles: true });
+  await click('编辑');
+  await vi.waitFor(() =>
+    expect(document.querySelector('input[aria-label="标题"]')).toBeTruthy(),
+  );
+  await input('标题', '待保留的修改');
+  const error = vi.spyOn(message, 'error');
+  request.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 409, data: { detail: '文章已变更，请刷新。' } },
+  });
+  await click('保存');
+  await vi.waitFor(() =>
+    expect(error).toHaveBeenCalledWith('文章已变更，请刷新。'),
+  );
+  expect(callsTo('/reading/articles/1/').map((c) => c.data)).toEqual([
+    {
+      bot: 1,
+      expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+      title: '待保留的修改',
+    },
+  ]);
+  expect(
+    document.querySelector<HTMLInputElement>('input[aria-label="标题"]')?.value,
+  ).toBe('待保留的修改');
+});
+
 it('新建文章仍可选择来源频道及免费订阅层', async () => {
   await mount();
   await click('新建文章');
@@ -325,14 +370,17 @@ it('新建文章仍可选择来源频道及免费订阅层', async () => {
     expect(document.querySelector('[aria-label="选择频道"]')).toBeTruthy(),
   );
   await choose('选择频道', '新来源频道');
-  document
-    .querySelector<HTMLInputElement>('input[type="radio"][value="free"]')!
-    .click();
+  const free = document.querySelector<HTMLInputElement>(
+    'input[type="radio"][value="free"]',
+  );
+  if (!free) throw new Error('未找到免费订阅选项');
+  free.click();
   await input('标题', '免费文章');
   for (const label of ['公开摘要', '受限全文']) {
     const area = document.querySelector<HTMLTextAreaElement>(
       `textarea[aria-label="${label}"]`,
-    )!;
+    );
+    if (!area) throw new Error(`未找到${label}输入框`);
     area.value = label;
     area.dispatchEvent(new Event('input', { bubbles: true }));
   }
@@ -374,6 +422,13 @@ it.each(['发布摘要', '删除'])(
       if (!button) throw new Error('等待二次确认');
       return button;
     });
+    if (action === '发布摘要') {
+      const preview = document.querySelector('.ant-modal-confirm-content');
+      expect(preview?.textContent).toContain('文章频道');
+      expect(preview?.textContent).toContain('文章1');
+      expect(preview?.textContent).toContain('确认用的第二行');
+      expect(preview?.textContent).not.toContain('受限内容');
+    }
     request.mockRejectedValueOnce({
       isAxiosError: true,
       response: { status: 409, data: { detail } },
@@ -381,6 +436,11 @@ it.each(['发布摘要', '删除'])(
     confirm.click();
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith(detail));
     expect(request.mock.calls.filter(([c]) => c.method)).toHaveLength(1);
+    if (action === '发布摘要') {
+      expect(callsTo('/reading/articles/1/publish/')[0].data).toEqual({
+        expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+      });
+    }
   },
 );
 
@@ -424,7 +484,8 @@ it('加载已下架商品并保留其信息，显式解绑时只提交 null', as
   await vi.waitFor(() => expect(pane()?.textContent).toContain('已下架'));
   const clear = pane()?.querySelector('.ant-select-clear');
   expect(clear).toBeTruthy();
-  clear!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+  if (!clear) throw new Error('未找到清空商品按钮');
+  clear.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
   await nextTick();
   expect(pane()?.textContent).toContain('原商品的有效订阅');
   await click('保存设置');
@@ -652,7 +713,9 @@ it(
     const pending = pendingResponse();
     const toast = vi.spyOn(message, 'success');
     request.mockReturnValueOnce(pending.promise);
-    const submit = button('授予')!;
+    await vi.waitFor(() => expect(button('授予')?.disabled).toBe(false));
+    const submit = button('授予');
+    if (!submit) throw new Error('未找到授予按钮');
     submit.click();
     submit.click();
     await nextTick();
@@ -725,5 +788,35 @@ it(
     await openGrant();
     ids.push(await failGrant(firstURL));
     expect(new Set(ids).size).toBe(5);
+  },
+);
+
+it(
+  '授权超时后改选原频道、重挂载页面均复用原编号，核对后才允许追加',
+  { timeout: 25_000 },
+  async () => {
+    const router = await mount(undefined, { articles: true, keyed: true });
+    const url = '/reading/articles/1/grant/';
+    await openGrant();
+    request.mockRejectedValueOnce(new Error('timeout'));
+    await click('授予');
+    const first = callsTo(url)[0].data;
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(first.request_id),
+    );
+    await click('取消');
+    await router.replace('/admin/reading?bot=1&channel=3');
+    await openGrant();
+    await vi.waitFor(() => expect(button('重试原授权')).toBeTruthy());
+    // 模拟刷新后只有浏览器标签页存储仍在。
+    unmount();
+    document.body.replaceChildren();
+    await mount(undefined, { articles: true, keyed: true });
+    await openGrant();
+    await click('重试原授权');
+    expect(callsTo(url)[1].data).toEqual(first);
+    await openGrant();
+    await click('授予');
+    expect(callsTo(url)[2].data.request_id).not.toBe(first.request_id);
   },
 );

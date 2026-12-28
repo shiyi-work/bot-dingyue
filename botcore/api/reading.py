@@ -32,6 +32,7 @@ from botcore.reading.services import (
     MAX_CARD_HOURS,
     PublicationConflict,
     PublicationUnknown,
+    next_article_version,
     publication_busy,
     publish_article,
     reading_settings,
@@ -55,6 +56,23 @@ def _reading_bot(request, *, lock: bool = False) -> TelegramBot:
         reserve_sqlite_write(bots, "enabled")
         bots = bots.select_for_update()
     return generics.get_object_or_404(bots)
+
+
+class ReadingArticleConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "文章已变更，请刷新后重新核对。"
+
+
+class ReadingArticleVersionSerializer(serializers.Serializer):
+    # 独立校验，PATCH 的 partial=True 不能豁免版本字段。
+    expected_updated_at = serializers.DateTimeField(
+        input_formats=("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"),
+    )
+
+    def validate_expected_updated_at(self, value):
+        if value != self.instance.updated_at:
+            raise ReadingArticleConflict()
+        return value
 
 
 class ReadingArticleSerializer(serializers.ModelSerializer):
@@ -96,9 +114,11 @@ class ReadingArticleSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         # 编辑只写客户端声明的字段，保留发布状态、频道消息编号和旧客户端未提交的层级。
-        for field, value in validated_data.items():
-            setattr(instance, field, value)
-        instance.save(update_fields=[*validated_data, "updated_at"])
+        if not TelegramReadingArticle.objects.filter(pk=instance.pk, updated_at=instance.updated_at).update(
+            **validated_data, updated_at=next_article_version(instance),
+        ):
+            raise ReadingArticleConflict()
+        instance.refresh_from_db()
         return instance
 
 
@@ -173,11 +193,6 @@ class ReadingGrantSerializer(serializers.Serializer):
         return value
 
 
-class ReadingPublicationBusy(APIException):
-    status_code = status.HTTP_409_CONFLICT
-    default_detail = "文章正在发布，请稍后再试。"
-
-
 class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
     queryset = TelegramReadingArticle.objects.select_related("bot", "channel").order_by("-updated_at", "-id")
     serializer_class = ReadingArticleSerializer
@@ -197,15 +212,15 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
         article = generics.get_object_or_404(articles.select_for_update(), pk=self.kwargs["pk"])
         self.check_object_permissions(self.request, article)
         if publication_busy(article):
-            raise ReadingPublicationBusy()
+            raise ReadingArticleConflict("文章正在发布，请稍后再试。")
         return article
 
     @retry_sqlite_write
     @transaction.atomic
     def update(self, request, *args, **kwargs):
-        serializer = self.get_serializer(
-            self._locked_article(), data=request.data, partial=kwargs.get("partial", False),
-        )
+        article = self._locked_article()
+        ReadingArticleVersionSerializer(article, data=request.data).is_valid(raise_exception=True)
+        serializer = self.get_serializer(article, data=request.data, partial=kwargs.get("partial", False))
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         return Response(serializer.data)
@@ -222,6 +237,7 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"])
     def publish(self, request, pk=None):
         article = self.get_object()
+        ReadingArticleVersionSerializer(article, data=request.data).is_valid(raise_exception=True)
         try:
             article = publish_article(article)
         except PublicationConflict as exc:

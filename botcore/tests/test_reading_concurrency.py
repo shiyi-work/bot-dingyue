@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from django.db import connection, connections
 from django.test import TransactionTestCase
+from rest_framework.test import APIClient
 
 from botcore.bot.updates import TelegramReplyInProgress, handle_update
 from botcore.models import (
@@ -47,6 +48,25 @@ class ReadingConcurrencyTests(TransactionTestCase):
             bot=self.bot, channel=channel, title="文章", summary="公开摘要", body="仅授权读者可见",
         )
 
+    def test_concurrent_edits_only_save_one_request_for_the_same_version(self):
+        ready = Barrier(2, timeout=10)
+
+        def edit(title):
+            try:
+                ready.wait()
+                response = APIClient().patch(f"/api/reading/articles/{self.article.pk}/", {
+                    "title": title, "expected_updated_at": self.article.updated_at.isoformat(),
+                }, format="json")
+                return response.status_code, title
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(edit, ["甲", "乙"]))
+        self.assertCountEqual([status for status, _ in results], [200, 409])
+        self.article.refresh_from_db()
+        self.assertIn((200, self.article.title), results)
+
     def test_first_publication_excludes_competitors_without_holding_a_write_transaction(self):
         started, finish = Event(), Event()
 
@@ -62,7 +82,7 @@ class ReadingConcurrencyTests(TransactionTestCase):
             finally:
                 connections.close_all()
 
-        with patch.object(TelegramBot, "resolve_token", return_value="fake"), \
+        with patch.object(TelegramBot, "resolve_token", return_value="7001:synthetic-token"), \
              patch("botcore.reading.services.TelegramBotAPITransport") as transport, \
              ThreadPoolExecutor(max_workers=1) as pool:
             transport.return_value.send_message_with_id.side_effect = send

@@ -455,20 +455,21 @@ class TelegramReadingTests(TestCase):
 
     def test_uncertain_publication_blocks_immediate_replay_and_explicit_rejection_allows_retry(self):
         url = f"/api/reading/articles/{self.article.pk}/"
-        with patch.object(TelegramBot, "resolve_token", return_value="fake"), \
+        version = {"expected_updated_at": self.article.updated_at.isoformat()}
+        with patch.object(TelegramBot, "resolve_token", return_value="7001:synthetic-token"), \
              patch("botcore.reading.services.TelegramBotAPITransport") as transport:
             send = transport.return_value.send_message_with_id
             send.side_effect = [TimeoutError(), TelegramReplyRejected(403), 68]
-            failed = self.client.post(url + "publish/")
+            failed = self.client.post(url + "publish/", version, format="json")
             self.assertEqual(failed.status_code, 502)
             self.assertIn("核对频道", failed.json()["detail"])
-            self.assertEqual(self.client.post(url + "publish/").status_code, 409)
-            self.assertEqual(self.client.patch(url, {"title": "不能改"}, format="json").status_code, 409)
+            self.assertEqual(self.client.post(url + "publish/", version, format="json").status_code, 409)
+            self.assertEqual(self.client.patch(url, {**version, "title": "不能改"}, format="json").status_code, 409)
             self.assertEqual(self.client.delete(url).status_code, 409)
             send.assert_called_once()
             with patch("django.utils.timezone.now", return_value=timezone.now() + timedelta(minutes=6)):
-                self.assertEqual(self.client.post(url + "publish/").status_code, 502)
-                self.assertEqual(self.client.post(url + "publish/").status_code, 200)
+                self.assertEqual(self.client.post(url + "publish/", version, format="json").status_code, 502)
+                self.assertEqual(self.client.post(url + "publish/", version, format="json").status_code, 200)
             self.article.refresh_from_db()
             self.assertEqual(self.article.channel_message_id, 68)
             self.assertEqual(self.article.title, "第一篇文章")

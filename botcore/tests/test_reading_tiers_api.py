@@ -66,11 +66,13 @@ class ReadingTiersAPITests(TestCase):
         )
         url = f"{ARTICLES}{article.pk}/"
         data = {"bot": self.bot.pk, "channel": self.channel.pk, "title": "新版", "summary": "摘要", "body": "全文"}
+        data["expected_updated_at"] = article.updated_at.isoformat()
         for method in (self.client.patch, self.client.put):
             with self.subTest(method=method.__name__):
                 saved = method(url, data, format="json")
                 self.assertEqual(saved.status_code, 200, saved.data)
                 self.assertEqual(saved.data["tier"], "paid")
+                data["expected_updated_at"] = saved.data["updated_at"]
                 for changes in (
                     {"bot": self.other.pk}, {"channel": channel.pk}, {"bot": self.other.pk, "channel": channel.pk},
                 ):
@@ -87,6 +89,7 @@ class ReadingTiersAPITests(TestCase):
         )
         url = f"{ARTICLES}{article.pk}/"
         payload = {
+            "expected_updated_at": article.updated_at.isoformat(),
             "bot": self.bot.pk, "channel": self.channel.pk, "title": "新标题",
             "summary": "新摘要", "body": "新正文", "tier": "free", "enabled": False,
         }
@@ -99,7 +102,9 @@ class ReadingTiersAPITests(TestCase):
                 article.refresh_from_db()
                 self.assertEqual((article.title, article.tier, article.enabled), ("原标题", "paid", True))
 
-        response = self.client.patch(url, {"title": "新标题"}, format="json")
+        response = self.client.patch(url, {
+            "title": "新标题", "expected_updated_at": article.updated_at.isoformat(),
+        }, format="json")
         self.assertEqual(response.status_code, 200)
         article.refresh_from_db()
         self.assertEqual((article.bot_id, article.channel_id), (self.bot.pk, self.channel.pk))
@@ -111,7 +116,9 @@ class ReadingTiersAPITests(TestCase):
         )
         url = f"{ARTICLES}{article.pk}/"
         for method in (self.client.patch, self.client.put, self.client.delete):
-            response = method(url, {"enabled": False}, format="json")
+            response = method(url, {
+                "enabled": False, "expected_updated_at": article.updated_at.isoformat(),
+            }, format="json")
             self.assertEqual(response.status_code, 409)
             self.assertIn("正在发布", response.data["detail"])
         article.refresh_from_db()
@@ -136,7 +143,10 @@ class ReadingTiersAPITests(TestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, 409)
         self.assertIn("已有分享奖励", response.data["detail"])
-        self.assertEqual(self.client.patch(url, {"enabled": False}, format="json").status_code, 200)
+        disabled = self.client.patch(url, {
+            "enabled": False, "expected_updated_at": article.updated_at.isoformat(),
+        }, format="json")
+        self.assertEqual(disabled.status_code, 200)
         article.refresh_from_db()
         self.assertFalse(article.enabled)
         self.assertTrue(TelegramReadingReward.objects.filter(pk=reward.pk, card=card).exists())
@@ -158,18 +168,25 @@ class ReadingTiersAPITests(TestCase):
         self.assertEqual(response.data["tier"], "points")
         url = f"{ARTICLES}{response.data['id']}/"
         grant = {"request_id": str(uuid4()), "user": self.reader.pk, "duration_minutes": 10}
+        version = response.data["updated_at"]
         for tier in ("free", "paid"):
             with self.subTest(tier=tier):
-                self.assertEqual(self.client.patch(url, {"tier": tier}, format="json").data["tier"], tier)
-                updated = self.client.patch(url, {"title": "修改标题"}, format="json")
+                changed = self.client.patch(url, {"tier": tier, "expected_updated_at": version}, format="json")
+                self.assertEqual(changed.data["tier"], tier)
+                updated = self.client.patch(url, {
+                    "title": "修改标题", "expected_updated_at": changed.data["updated_at"],
+                }, format="json")
+                version = updated.data["updated_at"]
                 self.assertEqual(updated.data["tier"], tier)
                 self.assertEqual(self.client.post(url + "grant/", grant, format="json").status_code, 400)
                 self.assertFalse(TelegramReadingAccess.objects.exists())
-        self.assertEqual(self.client.patch(url, {"tier": "unknown"}, format="json").status_code, 400)
+        invalid = self.client.patch(url, {"tier": "unknown", "expected_updated_at": version}, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("tier", invalid.data)
         self.assertEqual(TelegramReadingArticle.objects.get().tier, "paid")
         self.assertEqual(self.client.get(ARTICLES, {"tier": "paid"}).data["count"], 1)
         self.assertEqual(self.client.get(ARTICLES, {"tier": "points"}).data["count"], 0)
-        self.client.patch(url, {"tier": "points"}, format="json")
+        self.client.patch(url, {"tier": "points", "expected_updated_at": version}, format="json")
         self.assertEqual(self.client.post(url + "grant/", grant, format="json").status_code, 200)
         access = TelegramReadingAccess.objects.filter(bot=self.bot, user=self.reader, channel=self.channel)
         self.assertTrue(access.exists())

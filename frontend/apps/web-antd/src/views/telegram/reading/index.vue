@@ -12,7 +12,7 @@ import type {
   TelegramReadingTier,
 } from '#/api/telegram-reading';
 
-import { computed, reactive, shallowRef, watch } from 'vue';
+import { computed, h, reactive, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import {
@@ -51,11 +51,12 @@ import {
 } from '#/api/telegram-reading';
 import { useAuthStore } from '#/store';
 
-import { createRequestId } from '../commerce/commerce-request-id';
+import { changedFields } from '../changed-fields';
 import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
+import { useGrantPending } from './grant-pending';
 import PaidProductField from './paid-product-field.vue';
 import PointsLedger from './points-ledger.vue';
 
@@ -181,19 +182,31 @@ const grantOpen = shallowRef(false);
 const grantSaving = shallowRef(false);
 const grantArticle = shallowRef<TelegramReadingArticle>();
 const grantDraft = reactive({ duration_minutes: 60, user: 0 });
-// 未确认的授权按完整意图隔离。重开弹窗、换页再回来，同一组参数仍可查证原请求。
-const pendingGrants = reactive(new Map<string, string>());
-const grantKey = computed(() =>
-  JSON.stringify([
-    auth.session?.user?.id,
-    grantArticle.value?.bot,
-    grantArticle.value?.channel,
-    grantArticle.value?.id,
-    grantDraft.user,
-    grantDraft.duration_minutes,
-  ]),
-);
-const pendingGrantId = computed(() => pendingGrants.get(grantKey.value));
+const grantBotIdentity = shallowRef('');
+const {
+  checking: checkingGrant,
+  pendingGrantId,
+  reserve: reserveGrant,
+  unavailable: grantUnavailable,
+} = useGrantPending(() => {
+  const article = grantArticle.value;
+  if (
+    !grantOpen.value ||
+    !article ||
+    !grantBotIdentity.value ||
+    !grantDraft.user
+  )
+    return;
+  return {
+    article: article.id,
+    bot: article.bot,
+    channel: article.channel,
+    duration: grantDraft.duration_minutes,
+    operator: auth.session?.user?.id ?? null,
+    telegramBotId: grantBotIdentity.value,
+    user: grantDraft.user,
+  };
+});
 
 const articleColumns: TableColumnsType<TelegramReadingArticle> = [
   { title: '标题', dataIndex: 'title', key: 'title', width: 240 },
@@ -345,17 +358,23 @@ function openCreate() {
   editorOpen.value = true;
 }
 
-function openEdit(article: TelegramReadingArticle) {
-  if (!canManage.value || article.bot !== botId.value) return;
-  editingArticle.value = article;
-  Object.assign(editorDraft, {
+function editableFields(article: TelegramReadingArticlePayload) {
+  return {
     body: article.body,
-    bot: article.bot,
-    channel: article.channel,
     enabled: article.enabled,
     summary: article.summary,
     tier: article.tier ?? 'points',
     title: article.title,
+  };
+}
+
+function openEdit(article: TelegramReadingArticle) {
+  if (!canManage.value || article.bot !== botId.value) return;
+  editingArticle.value = article;
+  Object.assign(editorDraft, {
+    bot: article.bot,
+    channel: article.channel,
+    ...editableFields(article),
   });
   editorOpen.value = true;
 }
@@ -375,16 +394,20 @@ async function saveArticle() {
   const current = request;
   const payload = { ...editorDraft };
   const editing = editingArticle.value;
+  const changes = editing
+    ? changedFields(editableFields(editing), editableFields(payload))
+    : undefined;
+  if (changes && Object.keys(changes).length === 0) {
+    editorOpen.value = false;
+    return;
+  }
   editorSaving.value = true;
   try {
     const saved = editing
       ? await updateTelegramReadingArticleApi(editing.id, {
           bot: editing.bot,
-          body: payload.body,
-          enabled: payload.enabled,
-          summary: payload.summary,
-          tier: payload.tier,
-          title: payload.title,
+          expected_updated_at: editing.updated_at,
+          ...changes,
         })
       : await createTelegramReadingArticleApi(payload);
     if (current !== request) return;
@@ -402,8 +425,11 @@ async function saveArticle() {
     if (!editing) articles.reset();
     await articles.load();
   } catch (error) {
-    if (current === request)
-      message.error(formatError(error, '保存文章失败。'));
+    if (current !== request) return;
+    message.error(formatError(error, '保存文章失败。'));
+    // 只刷新底层列表，保留当前草稿和原始版本，避免再次保存时覆盖他人修改。
+    if (error instanceof BotApiError && error.status === 409)
+      await articles.load();
   } finally {
     if (current === request) editorSaving.value = false;
   }
@@ -411,10 +437,24 @@ async function saveArticle() {
 
 function confirmPublish(article: TelegramReadingArticle) {
   const current = request;
+  const { id, updated_at: version } = article;
   Modal.confirm({
     title: article.published_at ? '重新发布文章摘要？' : '发布文章摘要？',
-    content:
-      'Telegram 频道只会收到标题、摘要和按钮。若网络结果不明确，后台不会自动重复发帖。',
+    content: h('div', [
+      h(
+        'p',
+        `${article.bot_name} → ${article.channel_title} · ${article.channel_telegram_id}`,
+      ),
+      h(
+        'div',
+        {
+          class:
+            'mb-3 max-h-[40vh] overflow-auto whitespace-pre-wrap break-words',
+        },
+        `${article.title}\n\n${article.summary}`,
+      ),
+      h('p', '频道只会收到标题、摘要和按钮。若网络结果不明确，请先核对频道。'),
+    ]),
     okText: '发布',
     cancelText: '取消',
     async onOk() {
@@ -425,7 +465,7 @@ function confirmPublish(article: TelegramReadingArticle) {
       )
         return;
       try {
-        await publishTelegramReadingArticleApi(article.id);
+        await publishTelegramReadingArticleApi(id, version);
         if (current !== request) return;
         message.success('文章摘要已发布。');
         await articles.load();
@@ -434,6 +474,8 @@ function confirmPublish(article: TelegramReadingArticle) {
         message.error(
           formatError(error, '发布失败，请核对机器人令牌和频道权限。'),
         );
+        if (error instanceof BotApiError && error.status === 409)
+          await articles.load();
       }
     },
   });
@@ -474,6 +516,10 @@ function openGrant(article: TelegramReadingArticle) {
     (article.tier ?? 'points') !== 'points'
   )
     return;
+  if (!/^[1-9]\d*$/u.test(grantBotIdentity.value)) {
+    message.warning('请先同步机器人的 Telegram 身份，再授予阅读权限。');
+    return;
+  }
   grantArticle.value = article;
   grantDraft.user = 0;
   grantDraft.duration_minutes = settings.value?.reward_minutes ?? 60;
@@ -501,15 +547,15 @@ async function grantAccess() {
     return;
   }
   const current = request;
-  const key = grantKey.value;
+  const reserved = reserveGrant();
+  if (!reserved) return;
   grantSaving.value = true;
   try {
     const payload = {
       duration_minutes: grantDraft.duration_minutes,
-      request_id: pendingGrantId.value ?? createRequestId(),
+      request_id: reserved.requestId,
       user: grantDraft.user,
     };
-    pendingGrants.set(key, payload.request_id);
     const result = await grantTelegramReadingArticleApi(article.id, payload);
     if (
       result.request_id !== payload.request_id ||
@@ -519,9 +565,7 @@ async function grantAccess() {
       !Number.isFinite(Date.parse(result.expires_at))
     )
       throw new Error('授权回执不匹配');
-    if (pendingGrants.get(key) === payload.request_id)
-      pendingGrants.delete(key);
-    if (current !== request) return;
+    if (current !== request || !reserved.confirm()) return;
     message.success(
       result.replayed
         ? '已核对原授权，未重复增加阅读时长。'
@@ -609,8 +653,10 @@ async function restore() {
   bots.reset();
   channels.reset();
   if (!allowed.value || route.name !== 'TelegramReading') return;
-  await bots.resolve(route.query.bot);
+  grantBotIdentity.value = '';
+  const resolvedBot = await bots.resolve(route.query.bot);
   if (current !== request || !botId.value) return;
+  grantBotIdentity.value = String(resolvedBot?.telegram_id ?? '');
   await channels.resolve(route.query.channel);
   if (current !== request) return;
   await Promise.all([loadSettings(), articles.load(), rewards.load()]);
@@ -1028,6 +1074,7 @@ watch(
     :ok-text="pendingGrantId && !grantSaving ? '重试原授权' : '授予'"
     cancel-text="取消"
     :confirm-loading="grantSaving"
+    :ok-button-props="{ disabled: checkingGrant || grantUnavailable }"
     :mask-closable="false"
     :closable="!grantSaving"
     :keyboard="!grantSaving"
@@ -1039,9 +1086,17 @@ watch(
       {{
         grantArticle?.channel_title || '所选频道'
       }}，本次授权只适用于该频道的积分文章，不增加用户积分。
+      核对成功后，如需追加时长，请重新打开授权并提交。
     </p>
     <Alert
-      v-if="pendingGrantId && !grantSaving"
+      v-if="grantUnavailable"
+      type="error"
+      class="mb-3"
+      show-icon
+      message="无法核对授权请求编号，已暂停提交。请在原标签页检查会话存储并核实上次授权结果。"
+    />
+    <Alert
+      v-else-if="pendingGrantId && !grantSaving"
       type="warning"
       class="mb-3 break-all"
       show-icon
