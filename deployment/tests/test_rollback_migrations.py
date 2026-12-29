@@ -168,7 +168,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.1.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.1.1 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -237,11 +237,11 @@ class SmokeScenarioTests(SimpleTestCase):
 
     def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
         self.assertEqual(self.browser_round_trip(image="smoke:local"), [
-            ("0.0.0", "0.1.0", "upgrade"),
-            ("0.1.0", "0.1.1", "switch"),
-            ("0.1.0", "0.0.0", "incompatible"),
-            ("0.1.0", "0.1.2", "corrupt"),
-            ("0.1.0", "0.1.3", "migration"),
+            ("0.0.0", "0.1.1", "upgrade"),
+            ("0.1.1", "0.1.2", "switch"),
+            ("0.1.1", "0.0.0", "incompatible"),
+            ("0.1.1", "0.1.3", "corrupt"),
+            ("0.1.1", "0.1.4", "migration"),
         ])
 
     def test_historical_upgrade_and_rollback_matrices(self):
