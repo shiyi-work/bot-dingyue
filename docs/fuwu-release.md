@@ -10,10 +10,10 @@
 
 ## 发布和核验
 
-在[组织发行工作流](https://github.com/shiyi-work/bot-dingyue/actions/workflows/fuwu-release.yml)选择 `main`，输入与提交中 `pyproject.toml` 相符的三段单数字版本。发布 `v0.0.1` 时可运行以下命令。
+在[组织发行工作流](https://github.com/shiyi-work/bot-dingyue/actions/workflows/fuwu-release.yml)选择 `main`，输入与提交中 `pyproject.toml` 相符的三段单数字版本。发布 `v0.1.0` 时可运行以下命令。
 
 ```bash
-gh workflow run fuwu-release.yml --repo shiyi-work/bot-dingyue --ref main -f version=0.0.1
+gh workflow run fuwu-release.yml --repo shiyi-work/bot-dingyue --ref main -f version=0.1.0
 ```
 
 核对工作流的提交 SHA 与获准发布的合并提交一致。工作流执行 Django、MySQL 和 Vben 检查，打包已测试的代码和同一提交的前端产物。发布任务核验标签、文件大小及 SHA-256，将草稿转为正式版并标记为 Latest。下载以下三个附件核对结果。

@@ -44,7 +44,7 @@ HISTORY_23 = ReleaseMatrix(
 HISTORY_25 = ReleaseMatrix(
     "1.3.0", "2.5.0", "2.5.1", "2.5.2", "2.5.3", ("2.4.0", "2.3.0", *HISTORY_23.incompatible),
 )
-CURRENT = ReleaseMatrix("0.0.0", "0.0.1", "0.0.2", "0.0.3", "0.0.4")
+CURRENT = ReleaseMatrix("0.0.0", "0.1.0", "0.1.1", "0.1.2", "0.1.3")
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot-dingyue"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000
@@ -52,7 +52,7 @@ RECEIPT_AMOUNT_SUN = 1_200_000
 
 def tagged_release(temporary: Path, fixture: Path, frontend_dist: Path, version: str) -> dict:
     if version == "0.0.0":
-        # 首次独立发行没有旧标签。仅在临时仓库把完整历史的唯一初始提交标为测试基线。
+        # 使用早于 0065 的旧图验证维护升级和回退拒绝。仅在临时仓库合成这一基线。
         if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"], cwd=ROOT, text=True).strip() != "false":
             raise RuntimeError("生成冒烟基线需要完整的 Git 历史。")
         roots = subprocess.check_output(

@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tomllib
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -135,6 +136,16 @@ class MaintenanceMigrationTests(TransactionTestCase):
 
 
 class SmokeScenarioTests(SimpleTestCase):
+    def test_candidate_matches_project_and_local_package_in_lockfile(self):
+        root = docker_smoke.ROOT
+        project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
+        packages = tomllib.loads((root / "uv.lock").read_text())["package"]
+        self.assertEqual(project["version"], docker_smoke.CURRENT.candidate)
+        self.assertEqual(
+            [entry["version"] for entry in packages if entry["name"] == project["name"]],
+            [docker_smoke.CURRENT.candidate],
+        )
+
     def test_first_baseline_only_uses_the_initial_commit_of_complete_history(self):
         with (
             patch.object(docker_smoke.subprocess, "check_output", side_effect=[
@@ -157,7 +168,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.0.1 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.1.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -226,11 +237,11 @@ class SmokeScenarioTests(SimpleTestCase):
 
     def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
         self.assertEqual(self.browser_round_trip(image="smoke:local"), [
-            ("0.0.0", "0.0.1", "upgrade"),
-            ("0.0.1", "0.0.2", "switch"),
-            ("0.0.1", "0.0.0", "incompatible"),
-            ("0.0.1", "0.0.3", "corrupt"),
-            ("0.0.1", "0.0.4", "migration"),
+            ("0.0.0", "0.1.0", "upgrade"),
+            ("0.1.0", "0.1.1", "switch"),
+            ("0.1.0", "0.0.0", "incompatible"),
+            ("0.1.0", "0.1.2", "corrupt"),
+            ("0.1.0", "0.1.3", "migration"),
         ])
 
     def test_historical_upgrade_and_rollback_matrices(self):
