@@ -31,6 +31,16 @@ def member_parts(name):
     return parts
 
 
+def walk_inputs(directory):
+    def fail(error):
+        raise error
+
+    # Include directory entries so symlinks to directories are rejected too.
+    for root, dirs, names in os.walk(directory, onerror=fail):
+        for name in dirs + names:
+            yield Path(root) / name
+
+
 def files(paths):
     selected, roots = set(), []
     for line in paths.splitlines():
@@ -45,7 +55,7 @@ def files(paths):
         for item in base.glob(path.name) if wildcard else [path]:
             if item.is_symlink():
                 raise ValueError("Symlink input is not allowed")
-            for f in item.rglob("*") if item.is_dir() else [item]:
+            for f in walk_inputs(item) if item.is_dir() else [item]:
                 if f.is_symlink():
                     raise ValueError("Refusing symlink inside artifact")
                 if not f.is_file() or any(p.startswith(".") for p in f.relative_to(base).parts):

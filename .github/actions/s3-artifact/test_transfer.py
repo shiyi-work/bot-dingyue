@@ -151,6 +151,23 @@ class Transfer(unittest.TestCase):
                         self.send()
                     self.assertFalse(self.store.objects)
 
+    def test_unreadable_subdirectory_aborts_the_entire_upload(self):
+        (self.source / "visible").write_bytes(b"ok")
+        blocked = self.source / "blocked"
+        blocked.mkdir()
+        (blocked / "missing").write_bytes(b"required")
+        scandir = os.scandir
+
+        def scan(path):
+            if Path(path) == blocked:
+                raise PermissionError("unreadable directory")
+            return scandir(path)
+
+        with patch.object(os, "scandir", scan), self.assertRaises(PermissionError):
+            self.send()
+        self.assertFalse(self.store.objects)
+        self.assertFalse(Path(os.environ["GITHUB_OUTPUT"]).exists())
+
     def test_empty_release_never_produces_an_artifact(self):
         for paths in ("", "   \n", str(self.source)):
             with self.subTest(paths=paths):
