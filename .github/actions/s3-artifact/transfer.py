@@ -35,7 +35,7 @@ def walk_inputs(directory):
     def fail(error):
         raise error
 
-    # Include directory entries so symlinks to directories are rejected too.
+    # 同时检查目录项，拒绝指向目录的符号链接。
     for root, dirs, names in os.walk(directory, onerror=fail):
         for name in dirs + names:
             yield Path(root) / name
