@@ -90,26 +90,26 @@ class TransferTests(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 self.client.assert_not_called()
 
-    def assert_policy(self, *actions):
+    def assert_policy(self, *statements):
         transfer.preflight()
         self.client.assert_not_called()
         policy = json.loads(self.outputs()["session-policy"])
         self.output.unlink()
-        self.assertEqual(len(policy["Statement"]), 1)
-        statement = policy["Statement"][0]
-        self.assertEqual(statement["Effect"], "Allow")
-        self.assertEqual(statement["Resource"], f"arn:aws:s3:::{BUCKET}/{KEY}")
-        self.assertCountEqual(statement["Action"], actions)
-        return statement
+        scope = {"Effect": "Allow", "Resource": f"arn:aws:s3:::{BUCKET}/{KEY}"}
+        self.assertEqual(policy, {"Version": "2012-10-17", "Statement": [{**scope, **s} for s in statements]})
 
     def test_preflight_upload_is_scoped_to_this_attempt_only(self):
-        self.assert_policy("s3:PutObject", "s3:PutObjectTagging")
+        self.assert_policy(
+            {"Action": ["s3:PutObject", "s3:PutObjectAcl"],
+             "Condition": {"StringEquals": {"s3:x-amz-acl": "bucket-owner-full-control"}}},
+            {"Action": ["s3:PutObjectTagging"]},
+        )
 
     def test_preflight_retry_can_read_only_original_object_version(self):
         self.prepare_download()
         os.environ["GITHUB_RUN_ATTEMPT"] = "3"
-        statement = self.assert_policy("s3:GetObjectVersion")
-        self.assertEqual(statement["Condition"], {"StringEquals": {"s3:VersionId": VERSION_ID}})
+        self.assert_policy({"Action": ["s3:GetObjectVersion"],
+                            "Condition": {"StringEquals": {"s3:VersionId": VERSION_ID}}})
 
     def test_reject_untrusted_context_before_loading_sdk(self):
         for field, value in (
@@ -138,6 +138,14 @@ class TransferTests(unittest.TestCase):
                              ("ARTIFACT_SHA256", "x" * 64), ("ARTIFACT_VERSION_ID", ""),
                              ("ARTIFACT_VERSION_ID", "null"), ("ARTIFACT_VERSION_ID", "x\ny")):
             self.assert_invalid_context(**{field: value})
+
+    def test_upload_grants_only_bucket_owner_control_in_the_single_put(self):
+        with patch.dict(os.environ, AWS_DEFAULT_ACL="public-read", ARTIFACT_ACL="public-read"):
+            transfer.main()
+        self.store.put_object.assert_called_once()
+        params = self.store.put_object.call_args.kwargs
+        self.assertEqual(params.get("ACL"), "bucket-owner-full-control")
+        self.assertFalse(any(name.startswith("Grant") for name in params))
 
     def test_upload_binds_key_version_revision_and_digest(self):
         transfer.main()
@@ -233,6 +241,14 @@ class TransferTests(unittest.TestCase):
             with self.subTest(response=response), self.assertRaises(INVALID):
                 transfer.main()
             self.assertFalse(self.output.exists())
+
+    def test_denied_upload_never_falls_back_to_another_acl(self):
+        self.store.put_object.side_effect = PermissionError("AccessDenied")
+        with self.assertRaises(PermissionError):
+            transfer.main()
+        self.store.put_object.assert_called_once()
+        self.assertEqual(self.store.put_object.call_args.kwargs["ACL"], "bucket-owner-full-control")
+        self.assertFalse(self.output.exists())
 
     def test_unknown_write_result_does_not_retry_unconditionally(self):
         self.store.put_object.side_effect = TimeoutError

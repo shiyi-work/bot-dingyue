@@ -20,6 +20,7 @@ env = os.environ
 # 以桶名原始字节的摘要锁定已批准的目标，公开仓库不包含桶名和账号。
 BUCKET_SHA256 = "5704038f0cf1b9071b2bf1e656d256be9b7ff184fc8dd16f3e1532dbd705ac18"
 REGION = "ap-southeast-1"
+UPLOAD_ACL = "bucket-owner-full-control"
 NAME = f"{release.PROJECT}-release"
 WORKFLOW = f"{release.REPOSITORY}/.github/workflows/fuwu-release.yml@refs/heads/main"
 JOBS = {"upload": "release-frontend", "download": "publish"}
@@ -89,13 +90,20 @@ def preflight():
     """先核对输入，再给当前 OIDC 会话生成仅限一个对象的策略。"""
     key = object_key()
     check_directory(Path(env["RUNNER_TEMP"]) / NAME)
-    statement = {"Effect": "Allow", "Resource": f"arn:aws:s3:::{env['ARTIFACT_BUCKET']}/{key}"}
+    scope = {"Effect": "Allow", "Resource": f"arn:aws:s3:::{env['ARTIFACT_BUCKET']}/{key}"}
     if env["ARTIFACT_OP"] == "upload":
-        statement["Action"] = ["s3:PutObject", "s3:PutObjectTagging"]
+        # ACL 条件只适用于写入和设置对象权限，打标签单独限定在同一个键。
+        statements = [
+            {**scope, "Action": ["s3:PutObject", "s3:PutObjectAcl"],
+             "Condition": {"StringEquals": {"s3:x-amz-acl": UPLOAD_ACL}}},
+            {**scope, "Action": ["s3:PutObjectTagging"]},
+        ]
     else:
-        statement["Action"] = ["s3:GetObjectVersion"]
-        statement["Condition"] = {"StringEquals": {"s3:VersionId": env["ARTIFACT_VERSION_ID"]}}
-    policy = {"Version": "2012-10-17", "Statement": [statement]}
+        statements = [
+            {**scope, "Action": ["s3:GetObjectVersion"],
+             "Condition": {"StringEquals": {"s3:VersionId": env["ARTIFACT_VERSION_ID"]}}},
+        ]
+    policy = {"Version": "2012-10-17", "Statement": statements}
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         print("session-policy=" + json.dumps(policy, separators=(",", ":")), file=out)
 
@@ -125,7 +133,7 @@ def upload(directory, key, archive, identities):
     # 发行 ZIP 只执行单次条件写入，不创建分段或覆盖同名对象。
     with archive.open("rb") as body:
         result = s3_client().put_object(
-            Bucket=env["ARTIFACT_BUCKET"], Key=key, Body=body, IfNoneMatch="*",
+            Bucket=env["ARTIFACT_BUCKET"], Key=key, Body=body, IfNoneMatch="*", ACL=UPLOAD_ACL,
             ChecksumSHA256=base64.b64encode(bytes.fromhex(sha)).decode("ascii"),
             Metadata={"sha256": sha, "revision": env["GITHUB_SHA"]},
             Tagging="retention=7", ServerSideEncryption="AES256",
