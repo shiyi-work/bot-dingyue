@@ -1,306 +1,319 @@
-"""Offline checks. Run python -m unittest discover -s .github/actions/s3-artifact."""
-from contextlib import chdir
+"""只用合成发行附件和内存客户端验证发布交接。"""
+import base64
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+import warnings
 import zipfile
 
 import transfer
+from scripts import build_fuwu_release as builder
 
 
-class Store:
-    def __init__(self):
-        self.objects = {}
-
-    def upload_file(self, file, bucket, key, ExtraArgs):
-        self.objects[key] = (Path(file).read_bytes(), ExtraArgs)
-
-    def get_paginator(self, operation):
-        assert operation == "list_objects_v2"
-        return self
-
-    def paginate(self, Bucket, Prefix):
-        for key in self.objects:
-            if key.startswith(Prefix):
-                yield {"Contents": [{"Key": key}]}
-
-    def head_object(self, Bucket, Key):
-        return self.objects[Key][1]
-
-    def download_file(self, bucket, key, file):
-        Path(file).write_bytes(self.objects[key][0])
+BUCKET = "test-only-release-bucket"
+VERSION = "0.1.1"
+REVISION = "a" * 40
+KEY = "bot-dingyue/v1/42/123/1/bot-dingyue-release.zip"
+VERSION_ID = "example.v1-1"
+PACKAGE = f"bot-dingyue-python-{VERSION}.tar.gz"
+ASSETS = ("manifest.json", "SHA256SUMS", PACKAGE)
+INVALID = (ValueError, RuntimeError, OSError, transfer.release.ReleaseError)
 
 
-class Transfer(unittest.TestCase):
+class TransferTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.folder = Path(directory.name)
-        self.source = self.folder / "build"
-        self.source.mkdir()
-        self.dest = self.folder / "output"
-        self.prefix = "v1/42/123/"
-        self.store = Store()
-        context = patch.dict(os.environ, GITHUB_OUTPUT=str(self.folder / "outputs"),
-                             GITHUB_SHA="a" * 40, GITHUB_RUN_ATTEMPT="1",
-                             ARTIFACT_DAYS="7", ARTIFACT_LEVEL="0",
-                             ARTIFACT_NAME="app", ARTIFACT_MERGE="false",
-                             ARTIFACT_PATTERN="", ARTIFACT_ID="", ARTIFACT_SHA256="",
-                             ARTIFACT_PATH=str(self.source))
-        context.start()
-        self.addCleanup(context.stop)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.src = self.root / "build/bot-dingyue-release"
+        self.dest = self.root / "publish/bot-dingyue-release"
+        self.dest.parent.mkdir()
+        self.output = self.root / "outputs"
+        self.enterContext(patch.dict(os.environ, {
+            "GITHUB_OUTPUT": str(self.output), "GITHUB_SHA": REVISION,
+            "GITHUB_REPOSITORY": "shiyi-work/bot-dingyue", "GITHUB_REPOSITORY_ID": "42",
+            "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "release-frontend",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/main",
+            "GITHUB_WORKFLOW_REF": "shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main",
+            "RUNNER_TEMP": str(self.src.parent), "ARTIFACT_BUCKET": BUCKET, "ARTIFACT_REGION": "ap-southeast-1",
+            "ARTIFACT_OP": "upload", "ARTIFACT_VERSION": VERSION, "ARTIFACT_ID": "",
+            "ARTIFACT_SHA256": "", "ARTIFACT_VERSION_ID": "",
+        }, clear=True))
+        self.enterContext(patch.object(transfer, "BUCKET_SHA256", hashlib.sha256(BUCKET.encode()).hexdigest()))
+        # 替身没有列举、按名称检索、清理或分段上传接口。
+        self.store = Mock(spec_set=["put_object", "get_object"])
+        self.client = self.enterContext(patch.object(transfer, "s3_client", return_value=self.store))
+        self.store.put_object.side_effect = self.put
+        self.store.get_object.side_effect = self.get
+        self.build()
 
-    def send(self):
-        transfer.upload(self.store, "bucket", self.prefix, self.folder)
-        self.outputs = dict(line.split("=", 1) for line in Path(os.environ["GITHUB_OUTPUT"]).read_text().splitlines())
+    def build(self):
+        # 真实打包逻辑读取合成的源码与前端文件，不接触本地配置和 Git。
+        dist = self.root / "dist"
+        dist.mkdir()
+        (dist / "index.html").write_bytes(b"example")
+        files = {"pyproject.toml": (f'[project]\nversion="{VERSION}"'.encode(), 0o644)}
+        with patch.object(builder, "source_files", return_value=files), patch.object(builder, "git", return_value=b"1"):
+            builder.build_release(repository=self.root, version=VERSION, revision=REVISION,
+                                  output=self.src, frontend_dist=dist)
 
-    def receive(self):
-        os.environ["ARTIFACT_PATH"] = str(self.dest)
-        if not os.environ["ARTIFACT_PATTERN"] and hasattr(self, "outputs"):
-            os.environ.update(ARTIFACT_ID=self.outputs["artifact-id"],
-                              ARTIFACT_SHA256=self.outputs["artifact-sha256"])
-        transfer.download(self.store, "bucket", self.prefix, self.folder)
+    def put(self, *, Body, **params):
+        self.archive = Body.read()
+        self.metadata = params["Metadata"]
+        return {"VersionId": VERSION_ID}
 
-    def test_retry_uses_original_key_and_build_digest(self):
-        (self.source / "file").write_text("original")
-        self.send()
-        original = self.outputs
+    def get(self, *, Bucket, Key, VersionId):
+        return {"Body": io.BytesIO(self.archive), "Metadata": self.metadata, "VersionId": VersionId,
+                "ContentLength": len(self.archive)}
+
+    def outputs(self):
+        return dict(line.split("=", 1) for line in self.output.read_text().splitlines())
+
+    def prepare_download(self):
+        transfer.main()
+        outputs = self.outputs()
+        self.output.unlink()
+        os.environ.update(ARTIFACT_OP="download", GITHUB_JOB="publish", RUNNER_TEMP=str(self.dest.parent),
+                          ARTIFACT_ID=outputs["artifact-id"], ARTIFACT_SHA256=outputs["artifact-sha256"],
+                          ARTIFACT_VERSION_ID=outputs["artifact-version-id"])
+        self.client.reset_mock()
+        self.store.reset_mock()
+
+    def assert_invalid_context(self, **values):
+        for step in (transfer.preflight, transfer.main):
+            with self.subTest(step=step.__name__, change=values), patch.dict(os.environ, values):
+                with self.assertRaises(INVALID):
+                    step()
+                self.assertFalse(self.output.exists())
+                self.client.assert_not_called()
+
+    def assert_policy(self, *actions):
+        transfer.preflight()
+        self.client.assert_not_called()
+        policy = json.loads(self.outputs()["session-policy"])
+        self.output.unlink()
+        self.assertEqual(len(policy["Statement"]), 1)
+        statement = policy["Statement"][0]
+        self.assertEqual(statement["Effect"], "Allow")
+        self.assertEqual(statement["Resource"], f"arn:aws:s3:::{BUCKET}/{KEY}")
+        self.assertCountEqual(statement["Action"], actions)
+        return statement
+
+    def test_preflight_upload_is_scoped_to_this_attempt_only(self):
+        self.assert_policy("s3:PutObject", "s3:PutObjectTagging")
+
+    def test_preflight_retry_can_read_only_original_object_version(self):
+        self.prepare_download()
+        os.environ["GITHUB_RUN_ATTEMPT"] = "3"
+        statement = self.assert_policy("s3:GetObjectVersion")
+        self.assertEqual(statement["Condition"], {"StringEquals": {"s3:VersionId": VERSION_ID}})
+
+    def test_reject_untrusted_context_before_loading_sdk(self):
+        for field, value in (
+            ("GITHUB_REPOSITORY", "shiyi-log/bot-dingyue"), ("GITHUB_REPOSITORY", "shiyi-work/other"),
+            ("GITHUB_EVENT_NAME", "push"), ("GITHUB_EVENT_NAME", "pull_request"),
+            ("GITHUB_REF", "refs/heads/topic"), ("GITHUB_WORKFLOW_REF", os.environ["GITHUB_WORKFLOW_REF"] + ".bak"),
+            ("GITHUB_JOB", "publish"), ("GITHUB_SHA", REVISION[:-1]), ("ARTIFACT_OP", "list"),
+            ("ARTIFACT_VERSION", "../0.1.1"), ("ARTIFACT_BUCKET", "other-bucket"),
+            ("ARTIFACT_REGION", "us-east-1"),
+        ):
+            self.assert_invalid_context(**{field: value})
+
+    def test_identifiers_are_canonical_positive_numbers(self):
+        for field in ("GITHUB_REPOSITORY_ID", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"):
+            for value in ("", "0", "01", "1/../2", "2*", "1\n", "１"):
+                self.assert_invalid_context(**{field: value})
+
+    def test_reject_out_of_scope_or_unbound_download(self):
+        self.prepare_download()
+        for key in ("", KEY.removeprefix("bot-dingyue/"), "other/" + KEY, KEY.upper(),
+                    KEY.replace("/42/", "/41/"), KEY.replace("/123/", "/124/"), KEY.replace("/1/", "/2/"),
+                    KEY.replace("/1/", "/01/"), KEY.replace("/1/", "/../"), KEY.replace("/1/", "/*/"),
+                    KEY.replace("release.zip", "other.zip"), KEY + "\n"):
+            self.assert_invalid_context(ARTIFACT_ID=key)
+        for field, value in (("GITHUB_JOB", "release-frontend"), ("ARTIFACT_SHA256", ""),
+                             ("ARTIFACT_SHA256", "x" * 64), ("ARTIFACT_VERSION_ID", ""),
+                             ("ARTIFACT_VERSION_ID", "null"), ("ARTIFACT_VERSION_ID", "x\ny")):
+            self.assert_invalid_context(**{field: value})
+
+    def test_upload_binds_key_version_revision_and_digest(self):
+        transfer.main()
+        self.store.put_object.assert_called_once()
+        params = self.store.put_object.call_args.kwargs
+        digest = hashlib.sha256(self.archive)
+        self.assertEqual((params["Bucket"], params["Key"], params["IfNoneMatch"]), (BUCKET, KEY, "*"))
+        self.assertEqual(params["Tagging"], "retention=7")
+        self.assertEqual(params["ServerSideEncryption"], "AES256")
+        self.assertEqual(params["ChecksumSHA256"], base64.b64encode(digest.digest()).decode())
+        self.assertEqual(self.metadata, {"revision": REVISION, "sha256": digest.hexdigest()})
+        self.assertEqual(self.outputs(), {"artifact-id": KEY, "artifact-version-id": VERSION_ID,
+                                          "artifact-sha256": digest.hexdigest()})
+        with zipfile.ZipFile(io.BytesIO(self.archive)) as archive:
+            self.assertCountEqual(archive.namelist(), ASSETS)
+
+    def test_publisher_retry_uses_original_key_and_version(self):
+        self.prepare_download()
         os.environ["GITHUB_RUN_ATTEMPT"] = "2"
-        (self.source / "file").write_text("different")
-        self.send()
-        newer = self.outputs
-        self.outputs = original
-        with patch.object(self.store, "get_paginator", side_effect=AssertionError):
-            self.receive()
-        self.assertEqual((self.dest / "file").read_text(), "original")
-        self.dest = self.folder / "second"
-        self.store.objects[original["artifact-id"]] = self.store.objects[newer["artifact-id"]]
-        with self.assertRaisesRegex(ValueError, "digest"):
-            self.receive()
-        self.assertFalse(self.dest.exists())
+        transfer.main()
+        self.store.get_object.assert_called_once_with(Bucket=BUCKET, Key=KEY, VersionId=VERSION_ID)
+        self.assertCountEqual([p.name for p in self.dest.iterdir()], ASSETS)
+        for name in ASSETS:
+            self.assertEqual((self.src / name).read_bytes(), (self.dest / name).read_bytes())
 
-    def test_named_download_requires_both_build_outputs(self):
-        (self.source / "file").write_text("original")
-        self.send()
-        for key, digest in (("", ""), ("", self.outputs["artifact-sha256"]),
-                            (self.outputs["artifact-id"], ""), (self.outputs["artifact-id"], "bad")):
-            with self.subTest(key=key, digest=digest):
-                self.outputs = {"artifact-id": key, "artifact-sha256": digest}
-                with self.assertRaisesRegex(ValueError, "build outputs"):
-                    self.receive()
+    def test_incomplete_or_corrupt_build_is_not_uploaded(self):
+        for name in ASSETS:
+            path = self.src / name
+            original = path.read_bytes()
+            path.unlink()
+            for content in (None, b"bad"):
+                with self.subTest(name=name, content=content):
+                    if content is not None:
+                        path.write_bytes(content)
+                    with self.assertRaises(INVALID):
+                        transfer.main()
+                    self.store.put_object.assert_not_called()
+                    self.assertFalse(self.output.exists())
+            path.write_bytes(original)
+
+    def test_mismatched_build_revision_or_version_is_not_uploaded(self):
+        for change in ({"GITHUB_SHA": "b" * 40}, {"ARTIFACT_VERSION": "0.1.2"}):
+            with self.subTest(change=change), patch.dict(os.environ, change), self.assertRaises(INVALID):
+                transfer.main()
+        self.store.put_object.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_extra_files_and_subdirectories_are_not_uploaded(self):
+        for name in (".env", "example.key", "debug.log", "config.json"):
+            extra = self.src / name
+            extra.write_bytes(b"fixture")
+            with self.subTest(name=name), self.assertRaises(INVALID):
+                transfer.main()
+            extra.unlink()
+        (self.src / "nested").mkdir()
+        self.assert_invalid_context()
+        self.store.put_object.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_symlink_input_is_rejected(self):
+        for path in (self.src / PACKAGE, self.src):
+            target = self.root / "outside"
+            path.rename(target)
+            path.symlink_to(target, target_is_directory=target.is_dir())
+            with self.subTest(name=path.name), self.assertRaises(INVALID):
+                transfer.main()
+            path.unlink()
+            target.rename(path)
+        self.store.put_object.assert_not_called()
+
+    def test_linked_or_changed_file_is_rejected_before_upload(self):
+        source = self.src / PACKAGE
+        alias = self.root / "alias"
+        alias.hardlink_to(source)
+        self.assert_invalid_context()
+        alias.unlink()
+        validate = transfer.release.validate_artifacts
+
+        def replace_after_check(*args):
+            identities = validate(*args)
+            source.write_bytes(b"x" * source.stat().st_size)
+            return identities
+
+        with patch.object(transfer.release, "validate_artifacts", replace_after_check), self.assertRaises(INVALID):
+            transfer.main()
+        self.client.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_missing_or_invalid_version_never_emits_upload_outputs(self):
+        self.store.put_object.side_effect = None
+        for response in ({}, {"VersionId": ""}, {"VersionId": "null"}, {"VersionId": "v\nartifact-id=other"}):
+            self.store.put_object.return_value = response
+            with self.subTest(response=response), self.assertRaises(INVALID):
+                transfer.main()
+            self.assertFalse(self.output.exists())
+
+    def test_unknown_write_result_does_not_retry_unconditionally(self):
+        self.store.put_object.side_effect = TimeoutError
+        with self.assertRaises(INVALID):
+            transfer.main()
+        self.store.put_object.assert_called_once()
+        self.assertFalse(self.output.exists())
+
+    def test_existing_destination_and_symlink_are_preserved(self):
+        self.prepare_download()
+        self.dest.mkdir()
+        sentinel = self.dest / "keep"
+        sentinel.write_text("keep")
+        with self.assertRaises(INVALID):
+            transfer.main()
+        self.assertEqual(sentinel.read_text(), "keep")
+        sentinel.unlink()
+        self.dest.rmdir()
+        self.dest.symlink_to(self.src, target_is_directory=True)
+        with self.assertRaises(INVALID):
+            transfer.main()
+        self.assertTrue(self.dest.is_symlink())
+
+    def test_response_version_and_metadata_must_match(self):
+        self.prepare_download()
+        for change in ({"VersionId": "different"}, {"VersionId": "null"}, {"Metadata": {}}, {"ContentLength": 0},
+                       {"Metadata": {**self.metadata, "revision": "b" * 40}},
+                       {"Metadata": {**self.metadata, "sha256": "c" * 64}}):
+            with self.subTest(change=change):
+                self.store.get_object.side_effect = lambda updates=change, **kw: {**self.get(**kw), **updates}
+                with self.assertRaises(INVALID):
+                    transfer.main()
                 self.assertFalse(self.dest.exists())
 
-    def test_exact_retry_and_retention(self):
-        (self.source / "file").write_bytes(b"ok")
-        (self.source / ".hidden").write_bytes(b"ignore")
-        self.send()
-        key = self.prefix + "1/app.zip"
-        self.assertEqual(self.store.objects[key][1]["Tagging"], "retention=7")
-        os.environ.update(GITHUB_RUN_ATTEMPT="2", ARTIFACT_NAME="", ARTIFACT_ID=key)
-        self.receive()
-        self.assertEqual((self.dest / "file").read_bytes(), b"ok")
-        self.assertFalse((self.dest / ".hidden").exists())
-
-    def test_scope_and_retry(self):
-        objects = ["v1/11/123/1/app.zip", "v1/42/124/1/app.zip",
-                   self.prefix + "3/app.zip", self.prefix + "1/app.zip", self.prefix + "2/app.zip"]
-        actual = transfer.select(objects, self.prefix, 2, "app", "", "")
-        self.assertEqual(actual["app"], self.prefix + "2/app.zip")
-        with self.assertRaises(FileNotFoundError):
-            transfer.select(objects, self.prefix, 2, "", "", objects[0])
-
-    def test_glob_and_merge(self):
-        for arch in ("amd64", "arm64"):
-            (self.source / arch).write_text(arch)
-            os.environ.update(ARTIFACT_NAME="bin-" + arch, ARTIFACT_PATH=str(self.source / arch))
-            self.send()
-        os.environ.update(ARTIFACT_NAME="", ARTIFACT_PATTERN="bin-*", ARTIFACT_MERGE="true")
-        self.receive()
-        self.assertEqual(sorted(f.name for f in self.dest.iterdir()), ["amd64", "arm64"])
-
-    def test_same_member_is_isolated_by_artifact_unless_merged(self):
-        member = Path("dist/app.js")
-        (self.source / member.parent).mkdir()
-        for label in ("bin-amd64", "bin-arm64"):
-            (self.source / member).write_text(label)
-            os.environ["ARTIFACT_NAME"] = label
-            self.send()
-        os.environ.update(ARTIFACT_NAME="", ARTIFACT_PATTERN="bin-*")
-        self.receive()
-        for label in ("bin-amd64", "bin-arm64"):
-            self.assertEqual((self.dest / label / member).read_text(), label)
-
-        self.dest = self.folder / "merged"
-        os.environ["ARTIFACT_MERGE"] = "true"
-        with self.assertRaisesRegex(ValueError, "duplicate output path"):
-            self.receive()
+    def test_independent_build_digest_cannot_be_replaced_by_remote_metadata(self):
+        self.prepare_download()
+        os.environ["ARTIFACT_SHA256"] = "c" * 64
+        with self.assertRaises(INVALID):
+            transfer.main()
         self.assertFalse(self.dest.exists())
 
-    def test_partial_input_is_an_error_even_if_another_path_matched(self):
-        good = self.source / "good"
-        good.write_bytes(b"ok")
-        empty = self.source / "empty"
-        empty.mkdir()
-        for missing in ("missing.txt", "missing-dir/", "*.absent", "empty", "missing/*.zip"):
-            for first in ("", f"{good}\n"):
-                with self.subTest(missing=missing, mixed=bool(first)):
-                    os.environ["ARTIFACT_PATH"] = first + str(self.source / missing)
-                    with self.assertRaises(FileNotFoundError):
-                        self.send()
-                    self.assertFalse(self.store.objects)
-
-    def test_unreadable_subdirectory_aborts_the_entire_upload(self):
-        (self.source / "visible").write_bytes(b"ok")
-        blocked = self.source / "blocked"
-        blocked.mkdir()
-        (blocked / "missing").write_bytes(b"required")
-        scandir = os.scandir
-
-        def scan(path):
-            if Path(path) == blocked:
-                raise PermissionError("unreadable directory")
-            return scandir(path)
-
-        with patch.object(os, "scandir", scan), self.assertRaises(PermissionError):
-            self.send()
-        self.assertFalse(self.store.objects)
-        self.assertFalse(Path(os.environ["GITHUB_OUTPUT"]).exists())
-
-    def test_empty_release_never_produces_an_artifact(self):
-        for paths in ("", "   \n", str(self.source)):
-            with self.subTest(paths=paths):
-                os.environ["ARTIFACT_PATH"] = paths
-                with self.assertRaises(FileNotFoundError):
-                    self.send()
-                self.assertFalse(self.store.objects)
-                self.assertFalse(Path(os.environ["GITHUB_OUTPUT"]).exists())
-        with self.assertRaisesRegex(ValueError, "build outputs"):
-            self.receive()
+    def test_corrupt_download_leaves_no_partial_output_and_can_retry(self):
+        self.prepare_download()
+        original = self.archive
+        self.archive = original[:-1]
+        with self.assertRaises(INVALID):
+            transfer.main()
         self.assertFalse(self.dest.exists())
+        self.archive = original
+        transfer.main()
+        self.assertTrue((self.dest / PACKAGE).is_file())
 
-    def test_relative_destination_and_existing_output(self):
-        (self.source / "file").write_text("ok")
-        self.send()
-        with chdir(self.folder):
-            self.dest = Path("nested/output")
-            self.receive()
-            self.assertEqual((self.dest / "file").read_text(), "ok")
-            (self.dest / "file").write_text("keep")
-            with self.assertRaises(FileExistsError):
-                self.receive()
-            self.assertEqual((self.dest / "file").read_text(), "keep")
-
-    def test_failed_second_download_leaves_no_partial_output_and_can_retry(self):
-        for name in ("one", "two"):
-            (self.source / "file").write_text(name)
-            os.environ["ARTIFACT_NAME"] = name
-            self.send()
-        os.environ.update(ARTIFACT_NAME="", ARTIFACT_PATTERN="*")
-        key = self.prefix + "1/two.zip"
-        valid, meta = self.store.objects[key]
-        self.store.objects[key] = (b"truncated", meta)
-        with self.assertRaisesRegex(ValueError, "checksum"):
-            self.receive()
+    def assert_rejected_zip(self, entries):
+        # 连同生产方摘要一起替换，确保确实走到解压与发行内容校验。
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            for entry, data in entries:
+                archive.writestr(entry, data)
+        self.archive = buf.getvalue()
+        self.metadata["sha256"] = os.environ["ARTIFACT_SHA256"] = hashlib.sha256(self.archive).hexdigest()
+        with self.assertRaises(INVALID):
+            transfer.main()
         self.assertFalse(self.dest.exists())
-        self.store.objects[key] = (valid, meta)
-        self.receive()
-        for name in ("one", "two"):
-            self.assertEqual((self.dest / name / "file").read_text(), name)
+        self.assertFalse((self.dest.parent / "escape").exists())
 
-    def test_unknown_operation_is_rejected_before_loading_the_sdk(self):
-        with patch.dict(os.environ, {"ARTIFACT_OP": "check-new"}, clear=True):
-            with self.assertRaisesRegex(ValueError, "Invalid artifact operation"):
-                transfer.main()
+    def test_archive_must_contain_only_verified_release_files(self):
+        self.prepare_download()
+        entries = [(name, (self.src / name).read_bytes()) for name in ASSETS]
+        self.assert_rejected_zip([])
+        self.assert_rejected_zip(entries[:-1])
+        self.assert_rejected_zip([*entries[:-1], (PACKAGE, b"wrong")])
+        for extra in ("../escape", "nested/file", "/absolute", "x\\y", ".env", "x:bad"):
+            with self.subTest(extra=extra):
+                self.assert_rejected_zip([*entries, (extra, b"fixture")])
 
-    def test_missing_and_mismatch(self):
-        with self.assertRaises(FileNotFoundError):
-            self.send()
-        (self.source / "test").write_text("fixture")
-        self.send()
-        meta = next(iter(self.store.objects.values()))[1]["Metadata"]
-        for key in ("sha256", "revision"):
-            with patch.dict(meta, {key: "bad"}), self.assertRaises(ValueError):
-                self.receive()
-            self.assertFalse(self.dest.exists())
-
-    def test_reject_paths(self):
-        empty = self.folder / "empty.zip"
-        with zipfile.ZipFile(empty, "w"):
-            pass
-        with self.assertRaisesRegex(ValueError, "Empty artifact"):
-            transfer.extract(empty, self.dest, set())
-        for name in ("../x", "/x", "x/../y", "x\\y", "c:bad"):
-            archive = self.folder / "bad.zip"
-            with zipfile.ZipFile(archive, "w") as z:
-                z.writestr(name, "fixture")
-            with self.assertRaises(ValueError):
-                transfer.extract(archive, self.dest, set())
-
-    def test_glob_roots_and_metadata(self):
-        for name in ("a.txt", "b.txt", "ignore.log"):
-            (self.source / name).write_text("ok")
-        os.environ["ARTIFACT_PATH"] = str(self.source / "*.txt")
-        self.send()
-        record = next(iter(self.store.objects.values()))[1]
-        del record["Metadata"]
-        with self.assertRaisesRegex(ValueError, "metadata"):
-            self.receive()
-        with zipfile.ZipFile(self.folder / "artifact.zip") as z:
-            self.assertEqual(sorted(z.namelist()), ["a.txt", "b.txt"])
-
-    def test_regular_files_only(self):
-        for name in ("dir/", "non:portable", "dir/../file"):
-            with self.assertRaises(ValueError):
-                transfer.member_parts(name)
-        if os.name != "nt":
-            (self.source / "link").symlink_to(self.folder, target_is_directory=True)
-            with self.assertRaises(ValueError):
-                self.send()
-
-    def test_both_writes_are_conditional(self):
-        from unittest.mock import Mock
-        client = Mock()
-        transfer.protect_writes(client)
-        operations = set()
-        for registration in client.meta.events.register.call_args_list:
-            event, handler = registration.args
-            params = {}
-            handler(params)
-            self.assertEqual(params["IfNoneMatch"], "*")
-            operations.add(event.rsplit(".", 1)[-1])
-        self.assertEqual(operations, {"PutObject", "CompleteMultipartUpload"})
-
-    def test_common_directory_root(self):
-        other = self.folder / "other"
-        other.mkdir()
-        for base in (self.source, other):
-            (base / "same").write_text(base.name)
-        self.assertEqual([name for _, name in transfer.files(str(self.source))], ["same"])
-        paths = f"{self.source}\n{other}"
-        self.assertEqual(sorted(name for _, name in transfer.files(paths)), ["build/same", "other/same"])
-
-    def test_nonportable_input_is_rejected_before_upload(self):
-        if os.name == "nt":
-            self.skipTest("Windows rejects these filenames")
-        for name in ("report:latest", "report\\data"):
-            path = self.source / name
-            path.write_bytes(b"test")
-            with self.assertRaises(ValueError):
-                self.send()
-            self.assertFalse(self.store.objects)
-            path.unlink()
-
-    def test_retention_tags_and_corrupt_object(self):
-        (self.source / "binary").write_bytes(b"ok")
-        for days in (1, 3, 7, 14, 30, 90):
-            os.environ.update(ARTIFACT_NAME=f"app-{days}", ARTIFACT_DAYS=str(days))
-            self.send()
-            key = self.prefix + f"1/app-{days}.zip"
-            meta = self.store.objects[key][1]
-            self.assertEqual(meta["Tagging"], f"retention={days}")
-        self.store.objects[key] = (b"corrupted", meta)
-        with self.assertRaisesRegex(ValueError, "checksum"):
-            self.receive()
-        self.assertFalse(self.dest.exists())
+    def test_links_and_duplicate_entries_cannot_replace_assets(self):
+        self.prepare_download()
+        entries = [(name, (self.src / name).read_bytes()) for name in ASSETS]
+        link = zipfile.ZipInfo(PACKAGE)
+        link.external_attr = 0o120777 << 16
+        self.assert_rejected_zip([*entries[:-1], (link, entries[-1][1])])
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", "Duplicate name:", UserWarning)
+            self.assert_rejected_zip([*entries, entries[-1]])

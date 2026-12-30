@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      S3_ARTIFACT_BUCKET:
+        required: true
+      S3_ARTIFACT_ROLE_ARN:
+        required: true
     inputs:
       release_version:
         description: Numeric bot-dingyue version to package after the production build
@@ -15,6 +20,9 @@ on:
       artifact_key:
         description: S3 object key of the verified release build
         value: ${{ jobs.release-frontend.outputs.artifact_key }}
+      artifact_version_id:
+        description: Object version from the conditional release upload
+        value: ${{ jobs.release-frontend.outputs.artifact_version_id }}
       artifact_sha256:
         description: SHA-256 of the release ZIP before upload
         value: ${{ jobs.release-frontend.outputs.artifact_sha256 }}
@@ -223,16 +231,14 @@ jobs:
         uses: ./.github/actions/s3-artifact
         with:
           operation: upload
-          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          release-version: ${{ inputs.release_version }}
+          bucket: ${{ secrets.S3_ARTIFACT_BUCKET }}
           region: ${{ vars.S3_ARTIFACT_REGION }}
-          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
-          name: bot-dingyue-release
-          path: ${{ runner.temp }}/bot-dingyue-release/
-          compression-level: 0
-          retention-days: 7
+          role-arn: ${{ secrets.S3_ARTIFACT_ROLE_ARN }}
 
   release-frontend:
     name: Build and archive the verified release
+    needs: [backend, mysql]
     if: >-
       inputs.release_version != '' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' &&
@@ -243,6 +249,7 @@ jobs:
     runs-on: *frontend_runner
     outputs:
       artifact_key: ${{ steps.archive.outputs.artifact-id }}
+      artifact_version_id: ${{ steps.archive.outputs.artifact-version-id }}
       artifact_sha256: ${{ steps.archive.outputs.artifact-sha256 }}
     timeout-minutes: 25
     defaults: *frontend_defaults

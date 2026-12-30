@@ -715,7 +715,9 @@ pnpm --filter @vben/web-antd build
 - Django MySQL 检查使用 MySQL 8.4，执行迁移、数据库系统检查和 `botcore.tests`。
 - Vben 检查使用仓库指定的 Node 22.22.0 和 pnpm 10.33.0，执行冻结锁文件安装、类型检查、管理流程和表单定向测试及生产构建。
 
-工作流只请求只读仓库权限，不注入业务密钥；自动化测试显式关闭全部外部联网许可。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
+普通 CI 只请求只读仓库权限，不注入业务密钥。自动化测试显式关闭全部外部联网许可。CI 仅执行无真实凭据的离线逻辑与构建，不等于真实 Telegram、TRON、浏览器或生产验收。公开仓库的外部 PR 使用 GitHub 托管 Runner，避免不受信任代码接触长期复用的自托管主机。当前默认分支为 `main`。
+
+组织主线手动发行时，构建和发布任务通过 OIDC 在新加坡 Lightsail 私有桶的 `bot-dingyue/` 目录交接制品，发布任务另有写入 GitHub Release 的权限。详见[制品交接](docs/fuwu-release.md#临时交接)。
 
 组织 PR 和 `main` 由 GitHub 托管的 Linux runner 执行 CI。模板保留的自托管验收工作流仅适用于原仓库，不用于本项目。
 

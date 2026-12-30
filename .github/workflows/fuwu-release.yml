@@ -26,6 +26,9 @@ jobs:
       github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' &&
       github.workflow_ref == 'shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main'
     uses: ./.github/workflows/ci.yml
+    secrets:
+      S3_ARTIFACT_BUCKET: ${{ secrets.S3_ARTIFACT_BUCKET }}
+      S3_ARTIFACT_ROLE_ARN: ${{ secrets.S3_ARTIFACT_ROLE_ARN }}
     with:
       release_version: ${{ inputs.version }}
 
@@ -49,13 +52,13 @@ jobs:
         uses: ./.github/actions/s3-artifact
         with:
           operation: download
+          release-version: ${{ inputs.version }}
+          artifact-version-id: ${{ needs.validate.outputs.artifact_version_id }}
           artifact-ids: ${{ needs.validate.outputs.artifact_key }}
           expected-sha256: ${{ needs.validate.outputs.artifact_sha256 }}
-          bucket: ${{ vars.S3_ARTIFACT_BUCKET }}
+          bucket: ${{ secrets.S3_ARTIFACT_BUCKET }}
           region: ${{ vars.S3_ARTIFACT_REGION }}
-          role-arn: ${{ vars.S3_ARTIFACT_ROLE_ARN }}
-          name: bot-dingyue-release
-          path: ${{ runner.temp }}/bot-dingyue-release
+          role-arn: ${{ secrets.S3_ARTIFACT_ROLE_ARN }}
 
       - name: Verify and publish the GitHub Release
         env:

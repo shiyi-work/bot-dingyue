@@ -232,17 +232,52 @@ class GitHubAdapterTests(unittest.TestCase):
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
-    def test_publish_receives_the_producer_key_and_digest(self):
+    def test_publish_receives_the_producer_key_version_and_digest(self):
         github = Path(__file__).resolve().parents[1] / ".github"
         action = (github / "actions/s3-artifact/action.yml").read_text()
         ci = (github / "workflows/ci.yml").read_text()
         publish = (github / "workflows/fuwu-release.yml").read_text().split("\n  publish:\n")[1]
         for output, field, arg in (("artifact-id", "artifact_key", "artifact-ids"),
+                                   ("artifact-version-id", "artifact_version_id", "artifact-version-id"),
                                    ("artifact-sha256", "artifact_sha256", "expected-sha256")):
             self.assertIn("value: ${{ steps.transfer.outputs." + output + " }}", action)
             self.assertIn(field + ": ${{ steps.archive.outputs." + output + " }}", ci)
             self.assertIn("value: ${{ jobs.release-frontend.outputs." + field + " }}", ci)
             self.assertIn(arg + ": ${{ needs.validate.outputs." + field + " }}", publish)
+
+    def test_release_context_is_checked_before_oidc_and_used_for_both_steps(self):
+        github = Path(__file__).resolve().parents[1] / ".github"
+        action = (github / "actions/s3-artifact/action.yml").read_text()
+        before, after = action.split("    - uses: aws-actions/configure-aws-credentials@")
+        self.assertIn('"$GITHUB_ACTION_PATH/transfer.py" --preflight', before)
+        self.assertIn('[[ "$POLICY_READY" == true ]]', before)
+        self.assertIn("inline-session-policy: ${{ steps.scope.outputs.session-policy }}", after)
+        self.assertIn("output-env-credentials: false", after)
+        self.assertIn("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'", after)
+        for field, arg in (
+            ("OP", "operation"), ("BUCKET", "bucket"), ("REGION", "region"),
+            ("VERSION", "release-version"), ("ID", "artifact-ids"),
+            ("VERSION_ID", "artifact-version-id"), ("SHA256", "expected-sha256"),
+        ):
+            binding = "ARTIFACT_" + field + ": ${{ inputs." + arg + " }}"
+            self.assertIn(binding, before)
+            self.assertIn(binding, after)
+
+        for name, verb, version in (("ci", "upload", "release_version"), ("fuwu-release", "download", "version")):
+            workflow = (github / "workflows" / (name + ".yml")).read_text()
+            step = workflow.split("uses: ./.github/actions/s3-artifact\n")[1].split("\n\n")[0]
+            self.assertIn("operation: " + verb, step)
+            self.assertIn("release-version: ${{ inputs." + version + " }}", step)
+            self.assertIn("region: ${{ vars.S3_ARTIFACT_REGION }}", step)
+            self.assertNotIn("secrets: inherit", workflow)
+            for arg, suffix in (("bucket", "BUCKET"), ("role-arn", "ROLE_ARN")):
+                key = "S3_ARTIFACT_" + suffix
+                self.assertNotIn("vars." + key, workflow)
+                self.assertIn(arg + ": ${{ secrets." + key + " }}", step)
+                if name == "ci":
+                    self.assertIn(key + ":\n        required: true", workflow)
+                else:
+                    self.assertIn(key + ": ${{ secrets." + key + " }}", workflow)
 
     def test_oidc_is_only_available_to_the_main_release_job(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
@@ -252,6 +287,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("steps: &frontend_steps", ordinary)
         self.assertIn("if: github.job == 'release-frontend'\n        uses: ./.github/actions/s3-artifact", ordinary)
         self.assertIn("steps: *frontend_steps", release)
+        self.assertIn("needs: [backend, mysql]", release)
         self.assertEqual(ci.count("id-token: write"), 1)
         gate = release.split("    if: >-\n", 1)[1].split("    permissions:", 1)[0]
         self.assertEqual(" ".join(gate.split()), (
