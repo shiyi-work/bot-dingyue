@@ -7,6 +7,15 @@ inputs:
   release-version:
     description: Version of the checked release
     required: true
+  bucket:
+    description: Approved private Lightsail bucket
+    required: true
+  region:
+    description: Bucket region
+    required: true
+  role-arn:
+    description: Required OIDC role ARN for this repository and its release prefix
+    required: true
   artifact-ids:
     description: Exact object key returned by the build in this run
     default: ''
@@ -16,15 +25,6 @@ inputs:
   expected-sha256:
     description: SHA-256 of the release ZIP from the build
     default: ''
-  bucket:
-    description: Approved private Lightsail bucket
-    required: true
-  region:
-    description: Bucket region
-    required: true
-  role-arn:
-    description: AWS role restricted to this repository
-    required: true
 outputs:
   artifact-id:
     description: Run and attempt specific object key

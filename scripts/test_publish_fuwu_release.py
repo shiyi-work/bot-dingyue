@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +280,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 else:
                     self.assertIn(key + ": ${{ secrets." + key + " }}", workflow)
 
+    def test_action_declares_required_role_arn_and_uses_it_for_oidc(self):
+        action = (Path(__file__).resolve().parents[1] / ".github/actions/s3-artifact/action.yml").read_text()
+        inputs = action.split("\ninputs:\n", 1)[1].split("\noutputs:\n", 1)[0]
+        self.assertEqual(inputs.count("  role-arn:\n"), 1)
+        self.assertRegex(inputs, r"(?m)^  role-arn:\n    description: .+\n    required: true$")
+        self.assertIn("ROLE: ${{ inputs.role-arn }}", action)
+        self.assertIn("role-to-assume: ${{ inputs.role-arn }}", action)
+
+    def test_missing_release_outputs_fail_before_checkout_or_download(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/fuwu-release.yml").read_text()
+        first = workflow.split("\n  publish:\n", 1)[1].split("    steps:\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(first.split("        run: |\n", 1)[1])
+        valid = {"KEY": "example", "VERSION_ID": "original", "DIGEST": "a" * 64}
+        for override in ({}, {"KEY": ""}, {"VERSION_ID": ""}, {"VERSION_ID": "null"}, {"DIGEST": ""}, {"DIGEST": "bad"}):
+            with self.subTest(override=override):
+                result = subprocess.run(["bash", "-c", script], env={**valid, **override}, capture_output=True)
+                self.assertEqual(result.returncode == 0, not override)
+
     def test_oidc_is_only_available_to_the_main_release_job(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
         ci = (workflows / "ci.yml").read_text()
@@ -290,7 +309,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [backend, mysql]", release)
         self.assertEqual(ci.count("id-token: write"), 1)
         gate = release.split("    if: >-\n", 1)[1].split("    permissions:", 1)[0]
-        self.assertEqual(" ".join(gate.split()), (
+        database_gate, release_gate = " ".join(gate.split()).split("inputs.release_version", 1)
+        self.assertEqual(database_gate, "needs.backend.result == 'success' && needs.mysql.result == 'success' && ")
+        self.assertEqual("inputs.release_version" + release_gate, (
             "inputs.release_version != '' && github.event_name == 'workflow_dispatch' && "
             "github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' && "
             "github.workflow_ref == 'shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main'"
@@ -301,11 +322,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("operation: download", caller)
         self.assertIn("if: ${{ !inputs.release_version }}", ordinary)
         validate, publish = caller.split("\n  publish:\n")
-        caller_gate = validate.split("    if: &release_gate >-\n", 1)[1].split("    uses:", 1)[0]
-        self.assertEqual(" ".join(caller_gate.split()), " ".join(gate.split()).replace(
-            "inputs.release_version", "inputs.version",
-        ))
-        self.assertIn("    if: *release_gate\n", publish)
+        caller_gate = validate.split("    if: >-\n", 1)[1].split("    uses:", 1)[0]
+        publish_gate = publish.split("    if: >-\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertEqual(" ".join(caller_gate.split()), "inputs.version" + release_gate)
+        self.assertEqual(" ".join(publish_gate.split()), "needs.validate.result == 'success' && inputs.version" + release_gate)
         self.assertEqual(caller.count("id-token: write"), 2)
         self.assertIn("id-token: write", validate)
         self.assertIn("id-token: write", publish)

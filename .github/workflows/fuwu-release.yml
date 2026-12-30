@@ -21,7 +21,7 @@ jobs:
       contents: read
       id-token: write
     name: Validate and package the selected main revision
-    if: &release_gate >-
+    if: >-
       inputs.version != '' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' &&
       github.workflow_ref == 'shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main'
@@ -35,13 +35,27 @@ jobs:
   publish:
     name: Publish bot-dingyue assets on GitHub
     needs: validate
-    if: *release_gate
+    if: >-
+      needs.validate.result == 'success' &&
+      inputs.version != '' && github.event_name == 'workflow_dispatch' &&
+      github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       id-token: write
       contents: write
     steps:
+      - name: Require all three outputs from the successful release build
+        shell: bash
+        env:
+          KEY: ${{ needs.validate.outputs.artifact_key }}
+          VERSION_ID: ${{ needs.validate.outputs.artifact_version_id }}
+          DIGEST: ${{ needs.validate.outputs.artifact_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEY" && -n "$VERSION_ID" && "$VERSION_ID" != null && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

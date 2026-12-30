@@ -240,6 +240,7 @@ jobs:
     name: Build and archive the verified release
     needs: [backend, mysql]
     if: >-
+      needs.backend.result == 'success' && needs.mysql.result == 'success' &&
       inputs.release_version != '' && github.event_name == 'workflow_dispatch' &&
       github.repository == 'shiyi-work/bot-dingyue' && github.ref == 'refs/heads/main' &&
       github.workflow_ref == 'shiyi-work/bot-dingyue/.github/workflows/fuwu-release.yml@refs/heads/main'
