@@ -79,6 +79,9 @@ class ReadingArticleVersionSerializer(serializers.Serializer):
 class ReadingPublicationSerializer(ReadingArticleVersionSerializer):
     expected_telegram_bot_id = TelegramIdField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
     expected_channel_telegram_id = TelegramIdField(min_value=-MAX_TELEGRAM_IDENTIFIER, max_value=-1)
+    expected_forward_group_telegram_id = TelegramIdField(
+        min_value=-MAX_TELEGRAM_IDENTIFIER, max_value=-1, required=False,
+    )
 
     def validate_expected_telegram_bot_id(self, value):
         if value != self.instance.bot.telegram_id:
@@ -90,17 +93,34 @@ class ReadingPublicationSerializer(ReadingArticleVersionSerializer):
             raise ReadingArticleConflict("目标频道已变更，请刷新后重新核对。")
         return value
 
+    def validate(self, attrs):
+        group = self.instance.forward_group
+        expected = attrs.get("expected_forward_group_telegram_id")
+        if group is not None and expected is None:
+            raise serializers.ValidationError({"expected_forward_group_telegram_id": "请核对指定转发群的 Telegram 编号。"})
+        if expected != (group.telegram_id if group else None):
+            raise ReadingArticleConflict("指定转发群已变更，请刷新后重新核对。")
+        return attrs
+
 
 class ReadingArticleSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
     public_summary = serializers.SerializerMethodField()
     channel_title = serializers.CharField(source="channel.title", read_only=True)
     channel_telegram_id = TelegramIdField(source="channel.telegram_id", read_only=True)
+    forward_group = serializers.IntegerField(
+        source="forward_group_id", min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER, allow_null=True, required=False,
+    )
+    forward_group_title = serializers.CharField(source="forward_group.title", read_only=True, allow_null=True)
+    forward_group_telegram_id = TelegramIdField(
+        source="forward_group.telegram_id", read_only=True, allow_null=True, coerce_to_string=True,
+    )
 
     class Meta:
         model = TelegramReadingArticle
         fields = [
             "id", "public_id", "bot", "bot_name", "channel", "channel_title", "channel_telegram_id",
+            "forward_group", "forward_group_title", "forward_group_telegram_id",
             "channel_message_id", "title", "summary", "public_summary", "body", "tier", "enabled", "published_at",
             "created_at", "updated_at",
         ]
@@ -130,6 +150,18 @@ class ReadingArticleSerializer(serializers.ModelSerializer):
             bot_id=bot_id, group_id=channel_id, group_type=TelegramGroup.GroupType.CHANNEL,
         ).exists():
             raise serializers.ValidationError({"channel": "该频道尚未被当前机器人记录，不能发布限时阅读文章。"})
+        tier = attrs.get("tier", self.instance.tier if self.instance else TelegramReadingArticle.Tier.POINTS)
+        if tier != TelegramReadingArticle.Tier.SHARE:
+            if attrs.get("forward_group_id") is not None:
+                raise serializers.ValidationError({"forward_group": "仅「分享或付费」文章可指定转发群。"})
+            if self.instance and self.instance.forward_group_id is not None:
+                attrs["forward_group_id"] = None
+        elif attrs.get("forward_group_id") is not None and not TelegramBotGroup.objects.filter(
+            bot_id=bot_id, group_id=attrs["forward_group_id"],
+            group_type__in=[TelegramGroup.GroupType.GROUP, TelegramGroup.GroupType.SUPERGROUP],
+            group_type=F("group__group_type"),
+        ).exists():
+            raise serializers.ValidationError({"forward_group": "请选择当前机器人已记录的群组或超级群组。"})
         return attrs
 
     def update(self, instance, validated_data):
@@ -215,7 +247,9 @@ class ReadingGrantSerializer(serializers.Serializer):
 
 
 class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
-    queryset = TelegramReadingArticle.objects.select_related("bot", "channel").order_by("-updated_at", "-id")
+    queryset = TelegramReadingArticle.objects.select_related(
+        "bot", "channel", "forward_group",
+    ).order_by("-updated_at", "-id")
     serializer_class = ReadingArticleSerializer
     filterset_fields = ["bot", "channel", "tier", "enabled"]
     search_fields = ["title", "summary", "body", "channel__title", "channel__username"]

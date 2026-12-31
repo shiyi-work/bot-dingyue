@@ -398,6 +398,10 @@ class TelegramReadingArticle(models.Model):
     tier = models.CharField(max_length=8, choices=Tier.choices, default=Tier.POINTS, db_default="points")
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="reading_articles")
     channel = models.ForeignKey(TelegramGroup, on_delete=models.PROTECT, related_name="reading_articles")
+    forward_group = models.ForeignKey(
+        TelegramGroup, null=True, blank=True, on_delete=models.PROTECT, related_name="reading_forward_articles",
+    )
+    published_bot_id = models.PositiveBigIntegerField(null=True, editable=False)
     channel_message_id = models.PositiveBigIntegerField(null=True, blank=True)
     publication_started_at = models.DateTimeField(null=True, editable=False)
     title = models.CharField(max_length=255)
@@ -413,6 +417,10 @@ class TelegramReadingArticle(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(tier__in=["free", "points", "paid", "share"]), name="reading_valid_tier",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(forward_group__isnull=True) | models.Q(tier="share"),
+                name="reading_forward_share_only",
             ),
             models.UniqueConstraint(
                 fields=["bot", "channel", "channel_message_id"],
