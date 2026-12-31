@@ -233,6 +233,35 @@ class ReadingConcurrencyTests(TransactionTestCase):
         self.assertEqual(self._expiry(), self.start + timedelta(hours=1))
         self.assertEqual(TelegramReadingAccess.objects.count(), 1)
 
+    def test_single_article_concurrent_clicks_only_unlock_the_sharers_article_once(self):
+        self.article.tier = "share"
+        self.article.save(update_fields=["tier"])
+        self._submit(self._share(), self.bot)
+        sharer, other = self._race(self._click(10), self._click(11, user=202))
+        self.assertIn(self.article.body, sharer)
+        self.assertNotIn(self.article.body, other)
+        self._assert_grants((101, "group-a"))
+        grant = TelegramReadingReward.objects.get()
+        self.assertEqual(
+            (grant.scope_article_id, grant.article_expires_at), (self.article.pk, self.start + timedelta(hours=1)),
+        )
+        self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_same_reader_can_share_two_independent_articles_to_the_same_target(self):
+        second = self._article(self.channel)
+        second.body = "另一篇的受限正文"
+        second.save(update_fields=["body"])
+        TelegramReadingArticle.objects.filter(pk__in=[self.article.pk, second.pk]).update(tier="share")
+        self._submit(self._share(), self.bot)
+        self._submit(self._share(2, "second", second), self.bot)
+        replies = self._race(self._click(10), self._click(11, card="second", article=second))
+        self.assertEqual(replies, [f"{item.title}\n\n{item.body}" for item in (self.article, second)])
+        self._assert_grants((101, "group-a"), (101, "group-a"))
+        self.assertCountEqual(
+            TelegramReadingReward.objects.values_list("scope_article_id", flat=True), [self.article.pk, second.pk],
+        )
+        self.assertFalse(TelegramReadingAccess.objects.exists())
+
     def test_different_source_channels_share_one_target_limit(self):
         second = self._article(self._channel(-1007002))
         self._submit(self._share(), self.bot)

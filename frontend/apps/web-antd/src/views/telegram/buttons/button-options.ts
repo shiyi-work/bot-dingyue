@@ -25,7 +25,7 @@ const readingButtons = {
     label: '积分兑换',
   },
   subscribe: {
-    hint: '在私聊查看免费、积分、付费三种阅读权限及可购买的套餐。也可发送 /subscribe。',
+    hint: '在私聊查看订阅状态和套餐。「分享或付费」需逐篇分享解锁，付费订阅有效时可直接阅读。也可发送 /subscribe。',
     label: '阅读订阅',
   },
 };

@@ -251,6 +251,11 @@ def grant_reading_access(
     )
 
 
+def _article_reward_minutes(settings: TelegramReadingSettings) -> int:
+    limit = settings.cumulative_access_limit_minutes
+    return min(limit, settings.reward_minutes) if limit is not None else settings.reward_minutes
+
+
 def _try_reward(
     *, callback: ReadingCallback, article: TelegramReadingArticle, telegram_bot_id: int,
     clicker: TelegramUser, now: datetime,
@@ -280,20 +285,25 @@ def _try_reward(
     if not settings.rewards_enabled:
         return "rewards_disabled"
 
-    # 同一天换文章、换来源频道不增加同一个目标的额度。跨日点击不改变原分享的归属。
-    reward_date = reading_day(card.selected_at)
+    # 单篇奖励的截止时间随该次点击落库，不写频道授权，也不叠加剩余时间。
+    # 其余类型沿用旧规则，同一目标会话的当日额度由所有积分奖励共用。
+    single_article = article.tier == TelegramReadingArticle.Tier.SHARE
+    minutes = _article_reward_minutes(settings) if single_article else settings.reward_minutes
     reward, created = TelegramReadingReward.objects.get_or_create(
         bot=bot, telegram_bot_id=telegram_bot_id, sharer_id=card.sharer_id,
-        target_chat_instance=callback.chat_instance, reward_date=reward_date,
+        scope_article_id=article.pk if single_article else 0,
+        target_chat_instance=callback.chat_instance, reward_date=reading_day(card.selected_at),
         defaults={
-            "channel": article.channel, "clicker": clicker, "card": card, "minutes": settings.reward_minutes,
+            "channel": article.channel, "clicker": clicker, "card": card, "minutes": minutes,
+            "article_expires_at": now + timedelta(minutes=minutes) if single_article else None,
         },
     )
     if created:
-        _grant_access_locked(
-            bot=bot, telegram_bot_id=telegram_bot_id, article=article, user=card.sharer,
-            duration=timedelta(minutes=reward.minutes), source=TelegramReadingAccess.Source.SHARE_REWARD, now=now,
-        )
+        if not single_article:
+            _grant_access_locked(
+                bot=bot, telegram_bot_id=telegram_bot_id, article=article, user=card.sharer,
+                duration=timedelta(minutes=reward.minutes), source=TelegramReadingAccess.Source.SHARE_REWARD, now=now,
+            )
         card.rewarded_at = now
     card.target_chat_instance = callback.chat_instance
     card.target_chat_id = callback.chat["id"] if callback.chat else None
@@ -384,6 +394,23 @@ def refresh_reading_reply(
     }, False
 
 
+def _share_hint(settings: TelegramReadingSettings, failure: str | None, *, share_or_paid: bool) -> str:
+    if not settings.rewards_enabled or failure == "rewards_disabled":
+        return "分享奖励已暂停。"
+    if failure == "daily_limit_reached":
+        return "这个群或频道的本次额度已用完。请换个目标分享，或等北京时间 04:00 重置后再分享。"
+    if failure == "share_card_expired":
+        return "分享卡片已过期，请重新分享。"
+    if not share_or_paid:
+        return "分享后点目标群组或频道中的卡片，可解锁本频道积分文章。"
+    minutes = _article_reward_minutes(settings)
+    duration = f"{minutes // 60} 小时" if minutes % 60 == 0 else f"{minutes} 分钟"
+    return (
+        "点「分享文章」把这篇文章发到群组或频道，再点卡片上的「查看文章」。"
+        f"核验成功后，仅解锁这篇文章 {duration}。"
+    )
+
+
 @transaction.atomic
 def reading_callback_replies(
     callback: ReadingCallback, bot: TelegramBot, telegram_bot_id: int, *, allow_reward: bool = True,
@@ -410,13 +437,13 @@ def reading_callback_replies(
         } for index in range(len(_article_parts(article)))]
     if article.tier == TelegramReadingArticle.Tier.PAID:
         return [_preview(article, callback.sender_id, "本篇需要付费订阅，请发送 /subscribe 查看套餐。")]
-    hint = "分享后点目标群组或频道中的卡片，可解锁本频道积分文章。"
-    if failure == "daily_limit_reached":
-        hint = "这个群或频道的本次额度已用完。请换个目标分享，或等北京时间 04:00 重置后再分享。"
-    elif failure == "share_card_expired":
-        hint = "分享卡片已过期，请重新分享。"
-    elif failure == "rewards_disabled" or not reading_settings(bot).rewards_enabled:
-        hint = "分享奖励已暂停。"
+    settings = reading_settings(bot)
+    share_or_paid = article.tier == TelegramReadingArticle.Tier.SHARE
+    hint = _share_hint(settings, failure, share_or_paid=share_or_paid)
+    if share_or_paid:
+        if settings.paid_product_id:
+            hint += "\n有效付费订阅者可直接阅读。点「阅读订阅」查看套餐。"
+        return [_preview(article, callback.sender_id, hint)]
     return [_preview(article, callback.sender_id, f"本篇需要积分订阅。发送 /redeem 用 100 积分兑换 10 天。\n{hint}")]
 
 

@@ -392,6 +392,7 @@ class TelegramReadingArticle(models.Model):
         FREE = "free", "免费订阅"
         POINTS = "points", "积分兑换订阅"
         PAID = "paid", "付费订阅"
+        SHARE = "share", "分享或付费"
 
     public_id = models.UUIDField(default=uuid4, unique=True, editable=False)
     tier = models.CharField(max_length=8, choices=Tier.choices, default=Tier.POINTS, db_default="points")
@@ -410,7 +411,9 @@ class TelegramReadingArticle(models.Model):
     class Meta:
         ordering = ["-updated_at", "-id"]
         constraints = [
-            models.CheckConstraint(condition=models.Q(tier__in=["free", "points", "paid"]), name="reading_valid_tier"),
+            models.CheckConstraint(
+                condition=models.Q(tier__in=["free", "points", "paid", "share"]), name="reading_valid_tier",
+            ),
             models.UniqueConstraint(
                 fields=["bot", "channel", "channel_message_id"],
                 name="unique_reading_channel_message",
@@ -502,7 +505,7 @@ class TelegramReadingShareCard(models.Model):
 
 
 class TelegramReadingReward(models.Model):
-    """按机器人、分享者、目标会话和北京时间 04:00 起算的分享日去重。"""
+    """同一分享日按目标会话去重。单篇分享独立计次和授权，原频道积分奖励共用范围 0。"""
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="reading_rewards")
     telegram_bot_id = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
@@ -513,6 +516,9 @@ class TelegramReadingReward(models.Model):
     )
     card = models.OneToOneField(TelegramReadingShareCard, on_delete=models.PROTECT, related_name="reward")
     target_chat_instance = models.CharField(max_length=256)
+    # 0 保留历史奖励的去重语义。单篇奖励同时核对卡片关联的原文章。
+    scope_article_id = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
+    article_expires_at = models.DateTimeField(null=True, editable=False)
     reward_date = models.DateField()
     minutes = models.PositiveIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
@@ -521,8 +527,13 @@ class TelegramReadingReward(models.Model):
         ordering = ["-created_at", "-id"]
         constraints = [
             models.UniqueConstraint(
-                fields=["bot", "telegram_bot_id", "sharer", "target_chat_instance", "reward_date"],
-                name="reading_reward_identity",
+                fields=["bot", "telegram_bot_id", "sharer", "scope_article_id", "target_chat_instance", "reward_date"],
+                name="reading_scoped_reward_identity",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scope_article_id=0, article_expires_at__isnull=True)
+                | models.Q(scope_article_id__gt=0, article_expires_at__isnull=False),
+                name="reading_reward_scope_expiry",
             ),
         ]
 

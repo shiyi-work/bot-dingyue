@@ -94,6 +94,11 @@ const tiers = {
     help: '购买绑定的商城订阅商品后，可阅读此机器人所有频道的付费文章。',
     color: 'gold',
   },
+  share: {
+    name: '分享或付费',
+    help: '分享这篇文章并通过核验后，分享者只能限时阅读这一篇。有效付费订阅者可直接阅读。分享其他文章、关注、积分兑换和手工授权均不能解锁。',
+    color: 'purple',
+  },
 } satisfies Record<
   TelegramReadingTier,
   { color: string; help: string; name: string }
@@ -151,6 +156,27 @@ const rewards = useReadingList<TelegramReadingReward>(
 const settingsLoading = shallowRef(false);
 const savingSettings = shallowRef(false);
 const settings = shallowRef<TelegramReadingSettings>();
+const shareNotice = computed(() => {
+  const saved = settings.value;
+  if (!saved)
+    return settingsLoading.value
+      ? '正在读取阅读设置…'
+      : '无法核对分享奖励和订阅商品，请在「阅读设置」重新加载。';
+  if (!saved.rewards_enabled)
+    return saved.paid_product
+      ? '分享奖励已关闭。有效付费订阅者仍可直接阅读，已有分享时长仍然有效。'
+      : '分享奖励已关闭，且未绑定订阅商品。请在「阅读设置」开启至少一种解锁方式，否则新读者无法阅读。';
+  const minutes = Math.min(
+    saved.reward_minutes,
+    saved.cumulative_access_limit_minutes ?? saved.reward_minutes,
+  );
+  const duration =
+    minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
+  const notice = `分享核验通过后，本篇可读 ${duration}。多次奖励不叠加，以最晚到期时间为准。`;
+  return saved.paid_product
+    ? notice
+    : `${notice}未绑定订阅商品，目前只能通过分享解锁。`;
+});
 const settingsDraft = reactive({
   card_valid_hours: 48,
   cumulative_access_limit_minutes: undefined as number | undefined,
@@ -455,6 +481,8 @@ function confirmPublish(article: TelegramReadingArticle) {
         'p',
         `${article.bot_name} · ${identity} → ${article.channel_title} · ${channel}`,
       ),
+      h('p', `阅读权限 · ${tiers[article.tier ?? 'points']?.name ?? '未知'}`),
+      article.tier === 'share' ? h('p', shareNotice.value) : null,
       h(
         'div',
         {
@@ -689,7 +717,7 @@ watch(
 <template>
   <ManagementPage
     title="Telegram 限时阅读"
-    description="频道只展示摘要。文章按免费、积分、付费三种订阅独立授权，读者点击「查看文章」后在私聊中接收全文。"
+    description="频道只展示标题、摘要和按钮。读者点击「查看文章」后，机器人按文章的阅读权限核验资格，在私聊中发送全文。"
   >
     <Alert
       v-if="!allowed"
@@ -761,11 +789,12 @@ watch(
               v-if="channels.error === 'unavailable'"
               size="small"
               @click="restore"
-              >重新核对频道</Button
             >
-            <Button size="small" type="link" @click="selectChannel(undefined)"
-              >查看全部频道</Button
-            >
+              重新核对频道
+            </Button>
+            <Button size="small" type="link" @click="selectChannel(undefined)">
+              查看全部频道
+            </Button>
           </template>
         </Alert>
       </Card>
@@ -864,7 +893,7 @@ watch(
               <Form v-if="settings" layout="vertical" class="settings-form">
                 <h3>订阅与签到</h3>
                 <p class="form-help">
-                  三种权限独立，开通付费订阅不会同时获得免费或积分阅读权限。用户在私聊发送
+                  每篇文章选择一种阅读条件。付费订阅适用于「付费订阅」和「分享或付费」文章。用户在私聊发送
                   <code>/subscribe</code> 可查看订阅。
                 </p>
                 <dl class="tiers">
@@ -908,10 +937,10 @@ watch(
                     class="mt-2"
                     type="warning"
                     show-icon
-                    message="保存后，原商品的有效订阅将无法再解锁付费文章。请先核对现有订阅。"
+                    message="保存后，原商品的有效订阅将无法再解锁「付费订阅」和「分享或付费」文章。请先核对现有订阅。"
                   />
                 </Form.Item>
-                <h3>积分层分享奖励</h3>
+                <h3>分享奖励</h3>
                 <Form.Item label="启用分享奖励">
                   <Switch
                     v-model:checked="settingsDraft.rewards_enabled"
@@ -919,7 +948,15 @@ watch(
                     :disabled="!canManage || savingSettings"
                   />
                   <p class="form-help">
-                    用户将卡片分享到群组、超级群组或频道后，可以在目标会话自己点击「查看文章」领取来源频道的积分层阅读时长。其他人点击也可完成核验。原生转发不计奖励，关闭后已有权限仍然有效。
+                    请先在 BotFather
+                    开启内联模式（<code>/setinline</code>），并将分享反馈（<code>/setinlinefeedback</code>）设为
+                    100%。
+                  </p>
+                  <p class="form-help">
+                    用「分享文章」把卡片发到群组或频道，再由本人或他人点击卡片上的「查看文章」。只有分享者获得奖励。原生转发不计奖励，关闭后已有时长仍然有效。
+                  </p>
+                  <p class="form-help">
+                    「分享或付费」只解锁所分享的这一篇，不增加积分文章的阅读时长。分享其他类型的文章只增加来源频道的积分文章阅读时长。
                   </p>
                 </Form.Item>
                 <Form.Item label="每次奖励时长（分钟）">
@@ -946,7 +983,7 @@ watch(
                 <Form.Item label="每日奖励次数">
                   <InputNumber :value="1" disabled />
                   <p class="form-help">
-                    每台机器人单独计算。同一分享者向同一目标群组或频道每天只可获奖一次。不同目标分别计奖，不同用户互不占用名额。
+                    每台机器人单独计算。对于同一分享者和同一目标群组或频道，「分享或付费」每篇每天可获奖一次。其他类型的文章共用同一目标每天一次的额度。不同目标分别计奖，不同用户互不占用名额。
                     按分享成功时间确定奖励归属日，每天北京时间 04:00 重置。例如
                     03:59 分享、04:01 点击，奖励仍计入前一天。
                   </p>
@@ -958,8 +995,12 @@ watch(
                     "
                     :min="1"
                     :disabled="!canManage || savingSettings"
+                    aria-label="累计阅读时长上限（分钟）"
                     placeholder="留空表示不限制"
                   />
+                  <p class="form-help">
+                    「分享或付费」每次从卡片核验成功时起算，取每次奖励时长和上限中的较短值。多次奖励不叠加，保留最晚到期时间。积分文章的阅读时长仍可累计至上限。
+                  </p>
                 </Form.Item>
                 <Button
                   v-if="canManage"
@@ -1067,12 +1108,25 @@ watch(
         />
       </Form.Item>
       <Form.Item label="阅读权限" required>
-        <Radio.Group v-model:value="editorDraft.tier" aria-label="阅读权限">
+        <Radio.Group
+          v-model:value="editorDraft.tier"
+          class="tier-options"
+          aria-label="阅读权限"
+        >
           <Radio v-for="(tier, key) in tiers" :key="key" :value="key">
             {{ tier.name }}
           </Radio>
         </Radio.Group>
         <p class="form-help">{{ tiers[editorDraft.tier].help }}</p>
+        <Alert
+          v-if="editorDraft.tier === 'share'"
+          class="mt-2"
+          :type="
+            settingsLoading || settings?.rewards_enabled ? 'info' : 'warning'
+          "
+          show-icon
+          :message="shareNotice"
+        />
         <Alert
           v-if="
             editorDraft.tier === 'paid' && settings && !settings.paid_product
@@ -1196,6 +1250,12 @@ watch(
 
 .tiers dd {
   margin: 0;
+}
+
+.tier-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .form-help {

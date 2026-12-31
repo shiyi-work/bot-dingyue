@@ -1,4 +1,4 @@
-"""阅读三层权限互不继承，商城负责已交付订阅的起止时间。"""
+"""按文章类型核对读者权益，商城负责已交付订阅的起止时间。"""
 
 from datetime import datetime
 
@@ -7,7 +7,7 @@ from django.db.models import F
 from botcore.commerce.services import ShopOwner, list_subscriptions
 from botcore.models import (
     ReadingPointAccount, ShopOrder, ShopProduct, ShopSubscription, TelegramBot,
-    TelegramReadingAccess, TelegramReadingArticle, TelegramUser,
+    TelegramReadingAccess, TelegramReadingArticle, TelegramReadingReward, TelegramUser,
 )
 
 
@@ -42,6 +42,12 @@ def has_reading_access(
         return False
     if article.tier == TelegramReadingArticle.Tier.PAID:
         return paid_subscription(bot, telegram_bot_id, user, now) is not None
+    if article.tier == TelegramReadingArticle.Tier.SHARE:
+        return TelegramReadingReward.objects.filter(
+            bot=bot, telegram_bot_id=telegram_bot_id, channel_id=article.channel_id,
+            sharer=user, scope_article_id=article.pk, card__article_id=article.pk,
+            article_expires_at__gt=now,
+        ).exists() or paid_subscription(bot, telegram_bot_id, user, now) is not None
     if article.tier != TelegramReadingArticle.Tier.POINTS:
         return False
     return ReadingPointAccount.objects.filter(

@@ -44,7 +44,7 @@ HISTORY_23 = ReleaseMatrix(
 HISTORY_25 = ReleaseMatrix(
     "1.3.0", "2.5.0", "2.5.1", "2.5.2", "2.5.3", ("2.4.0", "2.3.0", *HISTORY_23.incompatible),
 )
-CURRENT = ReleaseMatrix("0.0.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4")
+CURRENT = ReleaseMatrix("0.0.0", "0.2.0", "0.2.1", "0.2.2", "0.2.3")
 FIXTURE_SOURCE = "http://fixture:2000/api/downloads/bot-dingyue"
 RECORD = "Docker version smoke fixture"
 RECEIPT_AMOUNT_SUN = 1_200_000

@@ -32,7 +32,7 @@ function settings(bot: number, paidProduct: null | number = null) {
     cumulative_access_limit_minutes: null,
     daily_reward_limit: 1,
     paid_product: paidProduct,
-    reward_minutes: bot * 60,
+    reward_minutes: bot === 2 ? 360 : 60,
     rewards_enabled: bot === 2,
   };
 }
@@ -101,7 +101,7 @@ async function mount(
     if (url === '/reading/articles/1/' && method === 'PATCH')
       return { data: { tier: 'points', ...data, channel: 3, id: 1 } };
     if (url === '/reading/articles/' && method === 'POST')
-      return { data: { ...data, id: 4 } };
+      return { data: { ...data, id: 5 } };
     if (url.endsWith('/grant/') && method === 'POST') {
       return {
         data: {
@@ -156,7 +156,7 @@ async function mount(
     if (url === '/reading/rewards/') return { data: rewards(bot) };
     if (url === '/reading/articles/') {
       const results = articles
-        ? ['points', 'free', 'paid'].map((tier, i) => ({
+        ? ['points', 'free', 'paid', 'share'].map((tier, i) => ({
             body: '受限内容',
             bot,
             bot_name: '阅读机器人',
@@ -293,13 +293,14 @@ it('读取失败时不允许把默认设置写回，重试后显示原来的关�
   expect(read).toHaveBeenCalledTimes(2);
 });
 
-it('三层独立显示，仅积分文章允许手工授权，编辑时提交所选层级', async () => {
+it('四种阅读条件分别显示，仅积分文章允许手工授权，编辑时保留原选项', async () => {
   await mount(undefined, { articles: true });
   await vi.waitFor(() => expect(pane()?.textContent).toContain('文章3'));
   for (const [id, tier] of [
     [1, '积分订阅'],
     [2, '免费订阅'],
     [3, '付费订阅'],
+    [4, '分享或付费'],
   ] as const) {
     const row = pane()?.querySelector(`tr[data-row-key="${id}"]`);
     expect(row?.textContent).toContain(tier);
@@ -312,6 +313,9 @@ it('三层独立显示，仅积分文章允许手工授权，编辑时提交所�
     expect(dialog?.textContent).toContain('文章频道 · -9007199254740993');
     expect(dialog?.querySelector('[aria-label="选择频道"]')).toBeNull();
     expect(dialog?.querySelector('[aria-label="选择机器人"]')).toBeNull();
+    expect(
+      dialog?.querySelector<HTMLInputElement>('input[value="points"]')?.checked,
+    ).toBe(true);
   });
   const option = await vi.waitFor(() => {
     const radio = document.querySelector<HTMLInputElement>(
@@ -370,44 +374,157 @@ it('只改标题只提交差异和原始版本，冲突后保留输入且不自�
   ).toBe('待保留的修改');
 });
 
-it('新建文章仍可选择来源频道及免费订阅层', async () => {
-  await mount();
-  await click('新建文章');
-  await vi.waitFor(() =>
-    expect(document.querySelector('[aria-label="选择频道"]')).toBeTruthy(),
-  );
-  await choose('选择频道', '新来源频道');
-  const free = document.querySelector<HTMLInputElement>(
-    'input[type="radio"][value="free"]',
-  );
-  if (!free) throw new Error('未找到免费订阅选项');
-  free.click();
-  await input('标题', '免费文章');
-  for (const label of ['公开摘要', '受限全文']) {
-    const area = document.querySelector<HTMLTextAreaElement>(
-      `textarea[aria-label="${label}"]`,
+async function selectTier(tier: string) {
+  const option = await vi.waitFor(() => {
+    const radio = document.querySelector<HTMLInputElement>(
+      `[role="dialog"] input[type="radio"][value="${tier}"]`,
     );
-    if (!area) throw new Error(`未找到${label}输入框`);
-    area.value = label;
-    area.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+    if (!radio) throw new Error(`未加载阅读条件 ${tier}`);
+    return radio;
+  });
+  option.click();
   await nextTick();
+  expect(option.checked).toBe(true);
+}
+
+it('分享或付费需逐篇选择，取消后新建仍默认积分订阅', async () => {
+  await mount();
+  const pointsSelected = () =>
+    document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[value="points"]',
+    )?.checked;
+  await click('新建文章');
+  await vi.waitFor(() => expect(pointsSelected()).toBe(true));
+  await selectTier('share');
+  expect(document.body.textContent).toContain('分享奖励已关闭');
+  expect(document.body.textContent).toContain('只能限时阅读这一篇');
+  expect(document.body.textContent).toContain('有效付费订阅者可直接阅读');
+  await click('取消');
+  await click('新建文章');
+  await vi.waitFor(() => expect(pointsSelected()).toBe(true));
+  expect(document.body.textContent).not.toContain('分享奖励已关闭');
+  expect(request.mock.calls.some(([c]) => c.method === 'POST')).toBe(false);
+});
+
+it('选择分享或付费时提醒未配置解锁方式，切换机器人后按已保存的奖励时长说明', async () => {
+  const router = await mount();
+  await click('新建文章');
+  await selectTier('share');
+  const dialog = () => document.querySelector('[role="dialog"]');
+  await vi.waitFor(() =>
+    expect(dialog()?.textContent).toContain('分享奖励已关闭，且未绑定订阅商品'),
+  );
+  await click('取消');
+  await router.replace('/admin/reading?bot=2');
+  await vi.waitFor(() =>
+    expect(callsTo('/reading/settings/').at(-1).params.bot).toBe(2),
+  );
+  await click('新建文章');
+  await selectTier('share');
+  await vi.waitFor(() =>
+    expect(dialog()?.textContent).toContain('本篇可读 6 小时'),
+  );
+  expect(dialog()?.textContent).toContain('多次奖励不叠加');
+  expect(dialog()?.textContent).toContain('目前只能通过分享解锁');
+  expect(dialog()?.textContent).not.toContain('分享奖励已关闭');
+});
+
+it('单篇分享的时长采用已保存的较短上限', async () => {
+  const router = await mount();
+  await router.replace('/admin/reading?bot=2');
+  await openTab('阅读设置');
+  await vi.waitFor(() => expect(checked()).toBe('true'));
+  await input('累计阅读时长上限（分钟）', '90');
+  await click('保存设置');
+  await click('新建文章');
+  await selectTier('share');
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      '本篇可读 90 分钟',
+    ),
+  );
+});
+
+it.each(['points', 'share', 'free'])(
+  '新建文章提交来源频道和阅读条件 %s',
+  async (tier) => {
+    await mount();
+    await click('新建文章');
+    await vi.waitFor(() =>
+      expect(document.querySelector('[aria-label="选择频道"]')).toBeTruthy(),
+    );
+    await choose('选择频道', '新来源频道');
+    if (tier !== 'points') await selectTier(tier);
+    await input('标题', '新文章');
+    for (const label of ['公开摘要', '受限全文']) {
+      const area = document.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${label}"]`,
+      );
+      if (!area) throw new Error(`未找到${label}输入框`);
+      area.value = label;
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    await nextTick();
+    await click('保存');
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: '/reading/articles/',
+          method: 'POST',
+          data: expect.objectContaining({
+            bot: 1,
+            channel: 7,
+            tier,
+            title: '新文章',
+            body: '受限全文',
+            summary: '公开摘要',
+          }),
+        }),
+      ),
+    );
+  },
+);
+
+it('分享或付费的发布确认只预览公开摘要并提示解锁条件', async () => {
+  await mount(undefined, { articles: true });
+  const publish = await vi.waitFor(() => {
+    const actions = pane()?.querySelectorAll<HTMLButtonElement>(
+      'tr[data-row-key="4"] button',
+    );
+    const action = [...(actions ?? [])].find(
+      (node) => node.textContent === '发布摘要',
+    );
+    if (!action) throw new Error('未找到文章发布按钮');
+    return action;
+  });
+  publish.click();
+  await vi.waitFor(() => {
+    const text = document.querySelector(
+      '.ant-modal-confirm-content',
+    )?.textContent;
+    expect(text).toContain('分享或付费');
+    expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
+    expect(text).toContain('公开摘要第一行');
+    expect(text).not.toContain('受限内容');
+  });
+});
+
+it('积分文章可以改为分享或付费，只提交新条件和版本信息', async () => {
+  await mount(undefined, { articles: true, bound: true });
+  await click('编辑');
+  await selectTier('share');
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    '有效付费订阅者仍可直接阅读',
+  );
   await click('保存');
   await vi.waitFor(() =>
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: '/reading/articles/',
-        method: 'POST',
-        data: expect.objectContaining({
-          bot: 1,
-          channel: 7,
-          tier: 'free',
-          title: '免费文章',
-          body: '受限全文',
-          summary: '公开摘要',
-        }),
-      }),
-    ),
+    expect(callsTo('/reading/articles/1/').map((c) => c.data)).toEqual([
+      {
+        bot: 1,
+        expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+        tier: 'share',
+      },
+    ]),
   );
 });
 
@@ -466,7 +583,13 @@ it('订阅说明与签到规则可见，商品选择限定同机器人、在售�
     '/subscribe',
     '/points',
     '1–5',
-    '三种权限独立',
+    '分享或付费',
+    '只解锁所分享的这一篇',
+    '不增加积分文章的阅读时长',
+    '每篇每天可获奖一次',
+    '其他类型的文章共用同一目标每天一次的额度',
+    '内联模式',
+    '100%',
   ])
     expect(pane()?.textContent).toContain(copy);
   await choose('选择付费订阅商品', '订阅商品8 · #8 · 5.00 USDT / 30 天');

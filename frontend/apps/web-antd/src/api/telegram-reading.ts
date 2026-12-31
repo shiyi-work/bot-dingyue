@@ -2,7 +2,7 @@ import type { DrfPaginatedResponse, PaginatedQuery } from './pagination';
 
 import { requestBotApi } from './bot-api-error';
 
-export type TelegramReadingTier = 'free' | 'paid' | 'points';
+export type TelegramReadingTier = 'free' | 'paid' | 'points' | 'share';
 
 export interface TelegramReadingArticle {
   body: string;

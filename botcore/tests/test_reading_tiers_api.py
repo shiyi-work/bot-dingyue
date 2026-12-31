@@ -172,7 +172,7 @@ class ReadingTiersAPITests(TestCase):
             "expected_telegram_bot_id": str(self.bot.telegram_id),
         }
         version = response.data["updated_at"]
-        for tier in ("free", "paid"):
+        for tier in ("free", "share", "paid"):
             with self.subTest(tier=tier):
                 changed = self.client.patch(url, {"tier": tier, "expected_updated_at": version}, format="json")
                 self.assertEqual(changed.data["tier"], tier)
@@ -193,6 +193,18 @@ class ReadingTiersAPITests(TestCase):
         self.assertEqual(self.client.post(url + "grant/", grant, format="json").status_code, 200)
         access = TelegramReadingAccess.objects.filter(bot=self.bot, user=self.reader, channel=self.channel)
         self.assertTrue(access.exists())
+
+    def test_share_article_accepts_explicit_creation_and_filter_without_a_product(self):
+        TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel, tier="points")
+        created = self.client.post(ARTICLES, {
+            "bot": self.bot.pk, "channel": self.channel.pk, "tier": "share",
+            "title": "标题", "summary": "公开简介", "body": "仅私聊发送",
+        }, format="json")
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["tier"], "share")
+        self.assertEqual(created.data["public_summary"], "标题\n\n公开简介")
+        listing = self.client.get(ARTICLES, {"bot": self.bot.pk, "tier": "share"})
+        self.assertEqual([row["id"] for row in listing.data["results"]], [created.data["id"]])
 
     def test_grant_replay_returns_original_expiry_and_conflicts_with_changed_intent(self):
         article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)

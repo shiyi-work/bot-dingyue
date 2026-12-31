@@ -96,7 +96,7 @@ def reading_menu(bot: TelegramBot, telegram_bot_id: int, user: TelegramUser, act
                 "适用于本机器人全部频道的积分文章。确认在 10 分钟内有效。"
             ), [[_key("确认兑换", f"use:{points.confirmation(account, now)}"), _key("返回", "points")]])
     if action == "subscribe":
-        lines.extend(["阅读订阅 · 三种权限独立", "免费订阅 · 关注文章的来源频道即可阅读"])
+        lines.extend(["阅读订阅", "免费订阅 · 关注文章的来源频道即可阅读"])
         paid = paid_subscription(bot, telegram_bot_id, user, now)
         lines.append(f"付费订阅 · 至 {_date(paid.expires_at)}" if paid else "付费订阅 · 未开通")
         product = paid_product(bot)
@@ -108,7 +108,8 @@ def reading_menu(bot: TelegramBot, telegram_bot_id: int, user: TelegramUser, act
             rows.append([button])
         else:
             lines.append("当前没有可购买的阅读套餐。")
-        lines.append("积分及付费订阅在本机器人所有频道通用，分享奖励仅限原频道的积分文章。")
+        lines.append("分享或付费 · 分享指定文章并通过核验，只解锁该篇。有效付费订阅者可直接看。")
+        lines.append("积分和付费订阅各自适用于本机器人全部频道的对应文章。其他类型的分享奖励仍适用于原频道的积分文章。")
     expires = account.expires_at
     lines.extend([
         f"积分订阅 · 至 {_date(expires)}" if expires and expires > now else "积分订阅 · 未开通",
