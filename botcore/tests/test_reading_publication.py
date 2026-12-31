@@ -1,5 +1,6 @@
 """阅读后台编辑和发布必须对应操作者核对过的文章版本和当前机器人。"""
 
+import json
 from datetime import timedelta
 from io import BytesIO
 from unittest.mock import patch
@@ -111,13 +112,16 @@ class ReadingPublicationTests(TestCase):
             self.http.assert_called_once()
 
     def test_preview_matches_the_actual_post_when_a_long_summary_is_truncated(self):
-        TelegramReadingArticle.objects.filter(pk=self.article.pk).update(summary="🌿" * 2200)
+        TelegramReadingArticle.objects.filter(pk=self.article.pk).update(summary="🌿" * 2200, tier="share")
         preview = self.client.get(self.url).data["public_summary"]
         self.assertTrue(preview.endswith("…"))
         self.assertLessEqual(len(preview.encode("utf-16-le")), 4096 * 2)
         self.assertEqual(self.publish(self.version).status_code, 200)
-        sent = parse_qs(self.http.call_args.kwargs["data"].decode())["text"]
-        self.assertEqual(sent, [preview])
+        sent = parse_qs(self.http.call_args.kwargs["data"].decode())
+        self.assertEqual(sent["text"], [preview])
+        self.assertEqual(json.loads(sent["reply_markup"][0]), {
+            "inline_keyboard": [[{"text": "查看文章", "callback_data": f"lr:{self.article.pk}"}]],
+        })
 
     def test_late_success_cannot_mark_a_newer_draft_published(self):
         def delayed_response(*args, **kwargs):

@@ -359,12 +359,31 @@ class TelegramReadingTests(TestCase):
         self.assertEqual(TelegramReadingAccess.objects.get().expires_at, expiry)
         self.assertEqual(TelegramReadingReward.objects.count(), 1)
 
-    def test_inline_query_returns_summary_only_and_restricts_target_chat(self):
+    def test_channel_click_offers_sharing_in_private_and_inline_card_keeps_both_actions(self):
+        self.article.tier = TelegramReadingArticle.Tier.SHARE
+        self.article.save(update_fields=["tier"])
+        read = {"text": "查看文章", "callback_data": f"lr:{self.article.pk}"}
+        handle_update({"update_id": 1, "callback_query": {
+            "id": "channel-click", "from": {"id": 101}, "data": read["callback_data"],
+            "chat_instance": "source-channel",
+            "message": {"message_id": 88, "chat": {"id": self.channel.telegram_id, "type": "channel"}},
+        }}, self.transport, self.bot)
+        [(recipient, text, markup)] = self.transport.messages
+        self.assertEqual(recipient, 101)
+        self.assertIn(self.article.summary, text)
+        self.assertNotIn(self.article.body, str(self.transport.messages))
+        [share] = [button for row in markup["inline_keyboard"] for button in row if button["text"] == "分享文章"]
+        chooser = share["switch_inline_query_chosen_chat"]
+        self.assertEqual(chooser, {
+            "query": str(self.article.pk), "allow_user_chats": False, "allow_bot_chats": False,
+            "allow_group_chats": True, "allow_channel_chats": True,
+        })
+
         update = {
-            "update_id": 1,
+            "update_id": 2,
             "inline_query": {
                 "id": "inline-1", "from": {"id": 101, "first_name": "Alice"},
-                "query": str(self.article.pk), "chat_type": "group",
+                "query": chooser["query"], "chat_type": "group",
             },
         }
         result = handle_update(update, self.transport, bot=self.bot)
@@ -376,6 +395,8 @@ class TelegramReadingTests(TestCase):
         self.assertEqual(results[0]["input_message_content"]["message_text"], "第一篇文章\n\n这是公开摘要。")
         self.assertNotIn("这是受限全文。", str(results[0]))
         self.assertEqual(results[0]["id"], f"article:{self.article.pk}:group")
+        self.assertEqual(results[0]["reply_markup"], {"inline_keyboard": [[read, share]]})
+        self.assertFalse(TelegramReadingReward.objects.exists())
 
     def test_chosen_card_and_other_account_click_reward_sharer_once(self):
         chosen = {
@@ -486,8 +507,9 @@ class TelegramReadingTests(TestCase):
             articles.return_value.order_by.return_value = [self.article]
             [result] = inline_results(self.bot, "", "supergroup")
         self.assertLessEqual(len(result["id"].encode()), 64)
-        self.assertEqual(result["reply_markup"], article_reply_markup(self.article))
-        data = result["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        [[read, share]] = result["reply_markup"]["inline_keyboard"]
+        self.assertEqual(share["switch_inline_query_chosen_chat"]["query"], str(self.article.pk))
+        data = read["callback_data"]
         self.assertLessEqual(len(data.encode()), 64)
         parsed = parse_reading_callback({"callback_query": {
             "id": "click", "from": {"id": 12}, "data": data, "inline_message_id": "m", "chat_instance": "t",
@@ -523,10 +545,10 @@ class TelegramReadingTests(TestCase):
             self.article.save(update_fields=["summary", "updated_at"])
             publish_article(self.article)
 
-        self.assertEqual(len(transport.sent), 1)
-        self.assertEqual(len(transport.edited), 1)
-        self.assertEqual(transport.edited[0][1], 88)
-        self.assertIn("更新后的摘要", transport.edited[0][2])
+        # 频道中的首发和编辑都不能包含私聊使用的内联分享选择器。
+        markup = {"inline_keyboard": [[{"text": "查看文章", "callback_data": f"lr:{self.article.pk}"}]]}
+        self.assertEqual(transport.sent, [(self.channel.telegram_id, "第一篇文章\n\n这是公开摘要。", markup)])
+        self.assertEqual(transport.edited, [(self.channel.telegram_id, 88, "第一篇文章\n\n更新后的摘要", markup)])
 
     def test_answer_inline_query_transport_serializes_results(self):
         transport = TelegramBotAPITransport("7001:synthetic-token")

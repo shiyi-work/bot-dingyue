@@ -92,12 +92,16 @@ def _article_key(article: TelegramReadingArticle) -> str:
     return str(article.pk)
 
 
-def article_reply_markup(article: TelegramReadingArticle) -> dict[str, Any]:
-    """公开卡片只带摘要和两个动作，不把全文写回频道消息。"""
+def article_reply_markup(article: TelegramReadingArticle, *, channel_post: bool = False) -> dict[str, Any]:
+    """普通频道帖只提供阅读回调，私聊和内联结果可发起分享。"""
     key = _article_key(article)
+    read = {"text": "查看文章", "callback_data": f"lr:{key}"}
+    # 频道直接发帖时用户看不到发送机器人的身份，Telegram 拒绝内联切换按钮。
+    if channel_post:
+        return {"inline_keyboard": [[read]]}
     return {
         "inline_keyboard": [[
-            {"text": "查看文章", "callback_data": f"lr:{key}"},
+            read,
             {
                 "text": "分享文章",
                 "switch_inline_query_chosen_chat": {
@@ -526,7 +530,7 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
     _publication_permitted(article, token)
     transport = TelegramBotAPITransport(token)
     text = public_summary(article)
-    markup = article_reply_markup(article)
+    markup = article_reply_markup(article, channel_post=True)
     started = timezone.now()
     if not _claim_publication(article, started):
         raise PublicationConflict("文章已变更、已停用或正在发布，请先核对频道并刷新。")

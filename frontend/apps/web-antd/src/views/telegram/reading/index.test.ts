@@ -504,6 +504,8 @@ it('分享或付费的发布确认只预览公开摘要并提示解锁条件', a
     )?.textContent;
     expect(text).toContain('分享或付费');
     expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
+    expect(text).toContain('频道只会收到标题、摘要和「查看文章」按钮');
+    expect(text).toContain('在机器人私聊中点「分享文章」');
     expect(text).toContain('公开摘要第一行');
     expect(text).not.toContain('受限内容');
   });
