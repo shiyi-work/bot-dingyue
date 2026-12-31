@@ -14,9 +14,6 @@ export interface TelegramReadingArticle {
   channel_title: string;
   created_at: string;
   enabled: boolean;
-  forward_group: null | number;
-  forward_group_telegram_id: null | string;
-  forward_group_title: null | string;
   id: number;
   published_at: null | string;
   public_id: string;
@@ -32,7 +29,6 @@ export interface TelegramReadingArticlePayload {
   bot: number;
   channel: number;
   enabled: boolean;
-  forward_group?: null | number;
   summary: string;
   tier: TelegramReadingTier;
   title: string;
@@ -109,7 +105,6 @@ const articleFields = [
   'bot',
   'channel',
   'expected_updated_at',
-  'forward_group',
   'tier',
   'title',
   'summary',
@@ -162,19 +157,12 @@ export function publishTelegramReadingArticleApi(
   expectedUpdatedAt: string,
   expectedTelegramBotId: string,
   expectedChannelTelegramId: string,
-  expectedForwardGroupTelegramId?: string,
 ) {
   return requestBotApi<TelegramReadingArticle>(
     `${articlePath}${id}/publish/`,
     {
       data: {
         expected_channel_telegram_id: expectedChannelTelegramId,
-        ...(expectedForwardGroupTelegramId
-          ? {
-              expected_forward_group_telegram_id:
-                expectedForwardGroupTelegramId,
-            }
-          : {}),
         expected_telegram_bot_id: expectedTelegramBotId,
         expected_updated_at: expectedUpdatedAt,
       },
@@ -184,7 +172,6 @@ export function publishTelegramReadingArticleApi(
       'expected_updated_at',
       'expected_telegram_bot_id',
       'expected_channel_telegram_id',
-      'expected_forward_group_telegram_id',
     ],
   );
 }

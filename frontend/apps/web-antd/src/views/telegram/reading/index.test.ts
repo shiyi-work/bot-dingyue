@@ -64,25 +64,11 @@ function rewards(bot: number) {
   };
 }
 
-const forwardGroup = {
-  bot: 1,
-  group_type: 'supergroup',
-  id: 101,
-  telegram_id: '-9007199254740995',
-  title: '原目标群',
-};
-
 let unmount: () => void;
 
 async function mount(
   beforeFirstBotRead?: (url: string) => Promise<void>,
-  {
-    bound = false,
-    articles = false,
-    paged = false,
-    keyed = false,
-    forwarding = false,
-  } = {},
+  { bound = false, articles = false, paged = false, keyed = false } = {},
 ) {
   request.mockImplementation(async ({ data, method, params, url }) => {
     if (url === '/bots/1/' || url === '/bots/2/') {
@@ -114,18 +100,6 @@ async function mount(
     }
     if (url === '/reading/articles/1/' && method === 'PATCH')
       return { data: { tier: 'points', ...data, channel: 3, id: 1 } };
-    if (url === '/reading/articles/4/' && method === 'PATCH')
-      return {
-        data: {
-          tier: 'share',
-          forward_group: forwarding ? forwardGroup.id : null,
-          ...data,
-          channel: 3,
-          id: 4,
-        },
-      };
-    if (url === '/reading/articles/4/publish/' && method === 'POST')
-      return { data: { id: 4 } };
     if (url === '/reading/articles/' && method === 'POST')
       return { data: { ...data, id: 5 } };
     if (url.endsWith('/grant/') && method === 'POST') {
@@ -152,22 +126,6 @@ async function mount(
       return {
         data: { id: 7, title: '新来源频道', bot: 1, group_type: 'channel' },
       };
-    if (url === '/groups/101/') return { data: forwardGroup };
-    if (url === '/groups/' && !params.group_type) {
-      const results = [
-        {
-          ...forwardGroup,
-          id: 21,
-          title: '测试群',
-          telegram_id: '-12345',
-          group_type: 'group',
-        },
-        { ...forwardGroup, id: 22, title: '超级测试群', telegram_id: '-12346' },
-        { ...forwardGroup, id: 23, title: '不可选频道', group_type: 'channel' },
-        { ...forwardGroup, id: 24, title: '其他机器人群', bot: 2 },
-      ];
-      return { data: { count: results.length, results } };
-    }
     if (url === '/groups/') {
       return {
         data: {
@@ -206,12 +164,6 @@ async function mount(
             channel_telegram_id: '-9007199254740993',
             channel_title: '文章频道',
             enabled: true,
-            forward_group:
-              forwarding && tier === 'share' ? forwardGroup.id : null,
-            forward_group_title:
-              forwarding && tier === 'share' ? forwardGroup.title : '',
-            forward_group_telegram_id:
-              forwarding && tier === 'share' ? forwardGroup.telegram_id : null,
             id: i + 1,
             summary: '公开摘要第一行\n确认用的第二行，超长部分',
             public_summary: `文章${i + 1}\n\n公开摘要第一行\n确认用的第二行…`,
@@ -493,14 +445,9 @@ it('单篇分享的时长采用已保存的较短上限', async () => {
   );
 });
 
-it.each([
-  { tier: 'points', target: null },
-  { tier: 'share', target: null },
-  { tier: 'share', target: 22 },
-  { tier: 'free', target: null },
-])(
-  '新建文章提交来源频道和阅读条件 $tier，转发群 $target',
-  async ({ tier, target }) => {
+it.each(['points', 'share', 'free'])(
+  '新建文章提交来源频道和阅读条件 %s',
+  async (tier) => {
     await mount();
     await click('新建文章');
     await vi.waitFor(() =>
@@ -508,9 +455,6 @@ it.each([
     );
     await choose('选择频道', '新来源频道');
     if (tier !== 'points') await selectTier(tier);
-    if (target) await choose('选择转发群', '超级测试群 · -12346');
-    if (tier !== 'share')
-      expect(document.querySelector('[aria-label="选择转发群"]')).toBeNull();
     await input('标题', '新文章');
     for (const label of ['公开摘要', '受限全文']) {
       const area = document.querySelector<HTMLTextAreaElement>(
@@ -531,7 +475,6 @@ it.each([
             bot: 1,
             channel: 7,
             tier,
-            forward_group: target,
             title: '新文章',
             body: '受限全文',
             summary: '公开摘要',
@@ -542,167 +485,29 @@ it.each([
   },
 );
 
-async function shareArticleAction(label: string) {
-  const button = await vi.waitFor(() => {
+it('分享或付费的发布确认只预览公开摘要并提示解锁条件', async () => {
+  await mount(undefined, { articles: true });
+  const publish = await vi.waitFor(() => {
     const actions = pane()?.querySelectorAll<HTMLButtonElement>(
       'tr[data-row-key="4"] button',
     );
     const action = [...(actions ?? [])].find(
-      (node) => node.textContent?.replaceAll(/\s+/gu, '') === label,
+      (node) => node.textContent === '发布摘要',
     );
-    if (!action) throw new Error(`未找到文章操作 ${label}`);
+    if (!action) throw new Error('未找到文章发布按钮');
     return action;
   });
-  button.click();
-  await nextTick();
-}
-
-it('转发群只列出本机器人普通群和超级群，保存时只提交群的内部编号', async () => {
-  await mount(undefined, { articles: true });
-  await shareArticleAction('编辑');
-  const selector = await vi.waitFor(() => {
-    const trigger = document
-      .querySelector('[aria-label="选择转发群"]')
-      ?.closest('.ant-select')
-      ?.querySelector('.ant-select-selector');
-    if (!trigger) throw new Error('未加载转发群选择器');
-    return trigger;
+  publish.click();
+  await vi.waitFor(() => {
+    const text = document.querySelector(
+      '.ant-modal-confirm-content',
+    )?.textContent;
+    expect(text).toContain('分享或付费');
+    expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
+    expect(text).toContain('公开摘要第一行');
+    expect(text).not.toContain('受限内容');
   });
-  selector.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-  const options = await vi.waitFor(() => {
-    const items = [
-      ...document.querySelectorAll<HTMLElement>('.ant-select-item-option'),
-    ];
-    expect(items.map((item) => item.textContent?.trim())).toEqual([
-      '测试群 · -12345',
-      '超级测试群 · -12346',
-    ]);
-    return items;
-  });
-  expect(callsTo('/groups/').at(-1).params).toMatchObject({
-    bot: 1,
-    page: 1,
-    search: '',
-  });
-  if (!options[0]) throw new Error('未加载普通测试群');
-  options[0].click();
-  await nextTick();
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    '保留来源',
-  );
-  await click('保存');
-  await vi.waitFor(() =>
-    expect(callsTo('/reading/articles/4/').map((c) => c.data)).toEqual([
-      {
-        bot: 1,
-        expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
-        forward_group: 21,
-      },
-    ]),
-  );
 });
-
-it('保存未确认指定群时保留编辑表单和选择，不提示成功', async () => {
-  await mount(undefined, { articles: true });
-  await shareArticleAction('编辑');
-  await vi.waitFor(() =>
-    expect(document.querySelector('[aria-label="选择转发群"]')).toBeTruthy(),
-  );
-  await choose('选择转发群', '测试群 · -12345');
-  const warning = vi.spyOn(message, 'warning');
-  const success = vi.spyOn(message, 'success');
-  request.mockResolvedValueOnce({
-    data: { bot: 1, channel: 3, id: 4, tier: 'share', forward_group: null },
-  });
-  await click('保存');
-  await vi.waitFor(() =>
-    expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining('未能确认文章的阅读权限'),
-    ),
-  );
-  expect(success).not.toHaveBeenCalled();
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    '测试群 · -12345',
-  );
-});
-
-it.each([
-  ['清空转发群', { forward_group: null }],
-  ['切换积分订阅', { forward_group: null, tier: 'points' }],
-  ['只改标题', { title: '新标题' }],
-] as const)(
-  '编辑已绑定文章时精确回显分页外的群，%s 只提交必要字段',
-  async (action, changes) => {
-    await mount(undefined, { articles: true, forwarding: true });
-    await shareArticleAction('编辑');
-    const select = await vi.waitFor(() => {
-      const control = document
-        .querySelector('[aria-label="选择转发群"]')
-        ?.closest('.ant-select');
-      if (!control || !control.textContent?.includes(forwardGroup.title))
-        throw new Error('未回显原目标群');
-      return control;
-    });
-    expect(callsTo('/groups/101/').at(-1).params).toEqual({ bot: 1 });
-    if (action === '清空转发群') {
-      const clear = select.querySelector('.ant-select-clear');
-      if (!clear) throw new Error('未找到转发群清空按钮');
-      clear.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      await nextTick();
-    } else if (action === '切换积分订阅') {
-      await selectTier('points');
-      expect(document.querySelector('[aria-label="选择转发群"]')).toBeNull();
-    } else {
-      await input('标题', '新标题');
-    }
-    await click('保存');
-    await vi.waitFor(() =>
-      expect(callsTo('/reading/articles/4/').map((c) => c.data)).toEqual([
-        {
-          bot: 1,
-          expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
-          ...changes,
-        },
-      ]),
-    );
-  },
-);
-
-it.each([false, true])(
-  '分享或付费发布确认仅预览公开摘要，按绑定状态传递转发群编号（指定群 %s）',
-  async (forwarding) => {
-    await mount(undefined, { articles: true, forwarding });
-    await shareArticleAction('发布摘要');
-    await vi.waitFor(() => {
-      const text = document.querySelector(
-        '.ant-modal-confirm-content',
-      )?.textContent;
-      expect(text).toContain('分享或付费');
-      expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
-      expect(text).toContain('公开摘要第一行');
-      expect(text).not.toContain('受限内容');
-      if (forwarding) {
-        expect(text).toContain(forwardGroup.title);
-        expect(text).toContain(forwardGroup.telegram_id);
-      }
-    });
-    await click('发布');
-    await vi.waitFor(() =>
-      expect(
-        callsTo('/reading/articles/4/publish/').map((c) => c.data),
-      ).toEqual([
-        {
-          expected_telegram_bot_id: '7001',
-          expected_channel_telegram_id: '-9007199254740993',
-          expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
-          ...(forwarding
-            ? { expected_forward_group_telegram_id: forwardGroup.telegram_id }
-            : {}),
-        },
-      ]),
-    );
-  },
-);
 
 it('积分文章可以改为分享或付费，只提交新条件和版本信息', async () => {
   await mount(undefined, { articles: true, bound: true });
@@ -721,6 +526,38 @@ it('积分文章可以改为分享或付费，只提交新条件和版本信息'
       },
     ]),
   );
+});
+
+it('分享文章改为积分时，服务端返回旧权限则保留表单并提示核对', async () => {
+  await mount(undefined, { articles: true });
+  const edit = await vi.waitFor(() => {
+    const actions = pane()?.querySelectorAll<HTMLButtonElement>(
+      'tr[data-row-key="4"] button',
+    );
+    const action = [...(actions ?? [])].find(
+      (node) => node.textContent?.replaceAll(/\s+/gu, '') === '编辑',
+    );
+    if (!action) throw new Error('未找到文章编辑按钮');
+    return action;
+  });
+  edit.click();
+  await selectTier('points');
+  const warning = vi.spyOn(message, 'warning');
+  request.mockResolvedValueOnce({
+    data: { bot: 1, channel: 3, id: 4, tier: 'share' },
+  });
+  await click('保存');
+  await vi.waitFor(() =>
+    expect(warning).toHaveBeenCalledWith(
+      '未能确认文章的阅读权限，请刷新核对后再操作。',
+    ),
+  );
+  expect(callsTo('/reading/articles/4/')[0]?.data.tier).toBe('points');
+  expect(
+    document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input[value="points"]',
+    )?.checked,
+  ).toBe(true);
 });
 
 it.each(['发布摘要', '删除'])(

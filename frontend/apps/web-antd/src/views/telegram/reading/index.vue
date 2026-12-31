@@ -56,7 +56,6 @@ import ManagementPage from '../components/management-page.vue';
 import EntitySelect from '../entity-select.vue';
 import { useEntityOptions } from '../use-entity-options';
 import { useLatestList } from '../use-latest-list';
-import ForwardGroupField from './forward-group-field.vue';
 import { useGrantPending } from './grant-pending';
 import PaidProductField from './paid-product-field.vue';
 import PointsLedger from './points-ledger.vue';
@@ -199,12 +198,11 @@ let request = 0;
 const editorOpen = shallowRef(false);
 const editorSaving = shallowRef(false);
 const editingArticle = shallowRef<TelegramReadingArticle>();
-const editorDraft = reactive<Required<TelegramReadingArticlePayload>>({
+const editorDraft = reactive<TelegramReadingArticlePayload>({
   body: '',
   bot: 0,
   channel: 0,
   enabled: true,
-  forward_group: null,
   summary: '',
   tier: 'points',
   title: '',
@@ -379,7 +377,6 @@ function resetEditor() {
     bot: botId.value ?? 0,
     channel: channelId.value ?? 0,
     enabled: true,
-    forward_group: null,
     summary: '',
     tier: 'points',
     title: '',
@@ -395,7 +392,6 @@ function editableFields(article: TelegramReadingArticlePayload) {
   return {
     body: article.body,
     enabled: article.enabled,
-    forward_group: article.forward_group ?? null,
     summary: article.summary,
     tier: article.tier ?? 'points',
     title: article.title,
@@ -426,17 +422,11 @@ async function saveArticle() {
     return;
   }
   const current = request;
-  const payload = {
-    ...editorDraft,
-    forward_group:
-      editorDraft.tier === 'share' ? editorDraft.forward_group : null,
-  };
+  const payload = { ...editorDraft };
   const editing = editingArticle.value;
   const changes = editing
     ? changedFields(editableFields(editing), editableFields(payload))
     : undefined;
-  if (changes && editing?.tier === 'share' && payload.tier !== 'share')
-    changes.forward_group = null;
   if (changes && Object.keys(changes).length === 0) {
     editorOpen.value = false;
     return;
@@ -455,7 +445,6 @@ async function saveArticle() {
       saved?.bot !== payload.bot ||
       saved.channel !== payload.channel ||
       saved.tier !== payload.tier ||
-      (saved.forward_group ?? null) !== payload.forward_group ||
       (editing && saved.id !== editing.id)
     ) {
       message.warning('未能确认文章的阅读权限，请刷新核对后再操作。');
@@ -481,16 +470,8 @@ function confirmPublish(article: TelegramReadingArticle) {
   const { id, updated_at: version } = article;
   const identity = telegramBotIdentity.value;
   const channel = String(article.channel_telegram_id);
-  const usesGroup = article.tier === 'share' && !!article.forward_group;
-  const forwardId = usesGroup
-    ? (article.forward_group_telegram_id ?? undefined)
-    : undefined;
   if (!/^[1-9]\d*$/u.test(identity)) {
     message.warning('请先同步机器人的 Telegram 身份，再发布摘要。');
-    return;
-  }
-  if (usesGroup && (!forwardId || !/^-[1-9]\d*$/u.test(forwardId))) {
-    message.warning('无法核对转发群编号，请刷新文章并确认转发群。');
     return;
   }
   Modal.confirm({
@@ -501,15 +482,6 @@ function confirmPublish(article: TelegramReadingArticle) {
         `${article.bot_name} · ${identity} → ${article.channel_title} · ${channel}`,
       ),
       h('p', `阅读权限 · ${tiers[article.tier ?? 'points']?.name ?? '未知'}`),
-      article.tier === 'share'
-        ? h(
-            'p',
-            { class: 'break-all' },
-            usesGroup
-              ? `转发到指定群 · ${article.forward_group_title || '未命名群组'} · ${forwardId}`
-              : '分享方式 · 内联卡片',
-          )
-        : null,
       article.tier === 'share' ? h('p', shareNotice.value) : null,
       h(
         'div',
@@ -531,13 +503,7 @@ function confirmPublish(article: TelegramReadingArticle) {
       )
         return;
       try {
-        await publishTelegramReadingArticleApi(
-          id,
-          version,
-          identity,
-          channel,
-          forwardId,
-        );
+        await publishTelegramReadingArticleApi(id, version, identity, channel);
         if (current !== request) return;
         message.success('文章摘要已发布。');
         await articles.load();
@@ -869,16 +835,6 @@ watch(
                         '未知'
                       }}
                     </Tag>
-                    <div
-                      v-if="record.tier === 'share'"
-                      class="mt-1 break-all text-xs text-muted-foreground"
-                    >
-                      {{
-                        record.forward_group
-                          ? `转发至 ${record.forward_group_title || `#${record.forward_group}`}`
-                          : '内联卡片'
-                      }}
-                    </div>
                   </template>
                   <template v-else-if="column.key === 'enabled'">
                     <Tag :color="record.enabled ? 'success' : 'default'">
@@ -992,17 +948,15 @@ watch(
                     :disabled="!canManage || savingSettings"
                   />
                   <p class="form-help">
-                    <strong>转发到指定群</strong>
-                    为「分享或付费」文章选择转发群后，读者须保留来源，将频道原帖转发到该群，再回到原帖点击「查看文章」。机器人须能接收群消息。此方式无需开启内联模式，内联卡片不计奖励。
-                  </p>
-                  <p class="form-help">
-                    <strong>内联卡片</strong>
-                    未指定转发群时，请在 BotFather
+                    请先在 BotFather
                     开启内联模式（<code>/setinline</code>），并将分享反馈（<code>/setinlinefeedback</code>）设为
-                    100%。用「分享文章」把卡片发到群组或频道，再由本人或他人点击卡片上的「查看文章」。此方式下原生转发不计奖励。
+                    100%。
                   </p>
                   <p class="form-help">
-                    只有分享者获得奖励。「分享或付费」只解锁所分享的这一篇，不增加积分文章的阅读时长。分享其他类型的文章只增加来源频道的积分文章阅读时长。关闭奖励或更换转发群后，已获得的时长仍然有效。
+                    用「分享文章」把卡片发到群组或频道，再由本人或他人点击卡片上的「查看文章」。只有分享者获得奖励。原生转发不计奖励，关闭后已有时长仍然有效。
+                  </p>
+                  <p class="form-help">
+                    「分享或付费」只解锁所分享的这一篇，不增加积分文章的阅读时长。分享其他类型的文章只增加来源频道的积分文章阅读时长。
                   </p>
                 </Form.Item>
                 <Form.Item label="每次奖励时长（分钟）">
@@ -1023,7 +977,7 @@ watch(
                   />
                   <p class="form-help">
                     可设为 1 至 8760
-                    小时。仅适用于内联卡片。卡片须在有效期内点击核验，每张只能获奖一次，跨日再点也不加时。
+                    小时。卡片须在有效期内点击核验。每张卡片只能获奖一次，跨日再点也不加时。
                   </p>
                 </Form.Item>
                 <Form.Item label="每日奖励次数">
@@ -1045,7 +999,7 @@ watch(
                     placeholder="留空表示不限制"
                   />
                   <p class="form-help">
-                    「分享或付费」每次从分享核验成功时起算，取每次奖励时长和上限中的较短值。多次奖励不叠加，保留最晚到期时间。积分文章的阅读时长仍可累计至上限。
+                    「分享或付费」每次从卡片核验成功时起算，取每次奖励时长和上限中的较短值。多次奖励不叠加，保留最晚到期时间。积分文章的阅读时长仍可累计至上限。
                   </p>
                 </Form.Item>
                 <Button
@@ -1182,23 +1136,6 @@ watch(
           show-icon
           message="请在「阅读设置」绑定订阅商品，否则用户无法解锁这篇付费文章。"
         />
-      </Form.Item>
-      <Form.Item
-        v-if="editorOpen && editorDraft.tier === 'share'"
-        label="转发到指定群（可选）"
-      >
-        <ForwardGroupField
-          v-model="editorDraft.forward_group"
-          :bot-id="editorDraft.bot"
-          :disabled="editorSaving"
-        />
-        <p v-if="editorDraft.forward_group" class="form-help">
-          读者须保留来源，将频道原帖转发到指定群，再回到原帖点击「查看文章」。请确保机器人能接收该群消息。旧文章切换到此方式后请重新发布摘要。无需开启内联模式，内联卡片不计奖励。
-        </p>
-        <p v-else class="form-help">
-          留空使用内联卡片，需在 BotFather 开启内联模式及 100%
-          分享反馈。选群后改用 Telegram 转发，无需内联模式。
-        </p>
       </Form.Item>
       <Form.Item label="标题" required>
         <Input

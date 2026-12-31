@@ -127,7 +127,7 @@ class ReadingConcurrencyTests(TransactionTestCase):
     def _submit(self, update, bot):
         transport = ReadingTransport()
         result = handle_update(update, transport, bot)
-        if "chosen_inline_result" in update or "message" in update:
+        if "chosen_inline_result" in update:
             self.assertEqual(result.replies_sent, 0)
             self.assertFalse(transport.messages)
             return
@@ -260,30 +260,6 @@ class ReadingConcurrencyTests(TransactionTestCase):
         self.assertCountEqual(
             TelegramReadingReward.objects.values_list("scope_article_id", flat=True), [self.article.pk, second.pk],
         )
-        self.assertFalse(TelegramReadingAccess.objects.exists())
-
-    def test_simultaneous_native_forwards_create_one_reward_and_one_card(self):
-        group = TelegramGroup.objects.create(telegram_id=-1007111, group_type="supergroup")
-        TelegramBotGroup.objects.create(bot=self.bot, group=group, group_type="supergroup")
-        TelegramReadingArticle.objects.filter(pk=self.article.pk).update(
-            tier="share", forward_group=group, published_at=self.start,
-            published_bot_id=self.bot.telegram_id, channel_message_id=30,
-        )
-
-        def forward(number):
-            return {"update_id": number, "message": {
-                "message_id": number, "date": int(self.start.timestamp()), "text": self.article.summary,
-                "chat": {"id": group.telegram_id, "type": group.group_type},
-                "from": {"id": 101, "is_bot": False},
-                "forward_origin": {
-                    "type": "channel", "message_id": 30, "date": int(self.start.timestamp()),
-                    "chat": {"type": "channel", "id": self.channel.telegram_id},
-                },
-            }}
-
-        self._race(forward(5), forward(6))
-        self.assertEqual(TelegramReadingShareCard.objects.get().sharer.telegram_id, 101)
-        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.start + timedelta(hours=1))
         self.assertFalse(TelegramReadingAccess.objects.exists())
 
     def test_different_source_channels_share_one_target_limit(self):

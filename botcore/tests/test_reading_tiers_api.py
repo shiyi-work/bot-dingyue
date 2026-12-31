@@ -1,7 +1,6 @@
 """验证阅读层级、付费商品归属及只读积分流水。"""
 
 from datetime import date, timedelta
-from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -203,94 +202,9 @@ class ReadingTiersAPITests(TestCase):
         }, format="json")
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["tier"], "share")
-        for key in ("forward_group", "forward_group_title", "forward_group_telegram_id"):
-            self.assertIsNone(created.data[key])
         self.assertEqual(created.data["public_summary"], "标题\n\n公开简介")
         listing = self.client.get(ARTICLES, {"bot": self.bot.pk, "tier": "share"})
         self.assertEqual([row["id"] for row in listing.data["results"]], [created.data["id"]])
-
-    def test_share_article_forward_group_is_optional_versioned_and_cleared_on_tier_change(self):
-        group = TelegramGroup.objects.create(telegram_id=-9007199254740993, title="分享群", group_type="supergroup")
-        TelegramBotGroup.objects.create(bot=self.bot, group=group, group_type="supergroup")
-        created = self.client.post(ARTICLES, {
-            "bot": self.bot.pk, "channel": self.channel.pk, "tier": "share", "forward_group": group.pk,
-            "forward_group_title": "伪造名称", "forward_group_telegram_id": "-11", "published_bot_id": 123,
-            "title": "标题", "summary": "公开简介", "body": "仅私聊发送",
-        }, format="json")
-        self.assertEqual(created.status_code, 201, created.data)
-        self.assertNotIn("published_bot_id", created.data)
-        self.assertIsNone(TelegramReadingArticle.objects.get().published_bot_id)
-        url = f"{ARTICLES}{created.data['id']}/"
-        version = created.data["updated_at"]
-        retained = self.client.patch(url, {"expected_updated_at": version, "title": "修改标题"}, format="json")
-        self.assertEqual(retained.status_code, 200, retained.data)
-        for row in (created.data, retained.data, self.client.get(ARTICLES).data["results"][0]):
-            self.assertEqual(row["forward_group"], group.pk)
-            self.assertEqual(row["forward_group_title"], group.title)
-            self.assertEqual(row["forward_group_telegram_id"], str(group.telegram_id))
-        stale = self.client.patch(url, {"expected_updated_at": version, "forward_group": None}, format="json")
-        self.assertEqual(stale.status_code, 409)
-        version = retained.data["updated_at"]
-        for change, expected in (
-            ({"forward_group": None}, None), ({"forward_group": group.pk}, group.pk), ({"tier": "paid"}, None),
-        ):
-            saved = self.client.patch(url, {"expected_updated_at": version, **change}, format="json")
-            self.assertEqual(saved.status_code, 200, saved.data)
-            self.assertEqual(saved.data["forward_group"], expected)
-            version = saved.data["updated_at"]
-        self.assertIsNone(TelegramReadingArticle.objects.get().forward_group_id)
-
-    def test_forward_group_requires_share_and_matching_bot_group_types(self):
-        group = TelegramGroup.objects.create(telegram_id=-8801, group_type="group")
-        TelegramBotGroup.objects.create(bot=self.other, group=group, group_type="group")
-        payload = {
-            "bot": self.bot.pk, "channel": self.channel.pk, "title": "标题", "summary": "摘要", "body": "正文",
-        }
-
-        def reject(**changes):
-            result = self.client.post(ARTICLES, {**payload, **changes}, format="json")
-            self.assertEqual(result.status_code, 400, result.data)
-            self.assertIn("forward_group", result.data)
-
-        for invalid in (self.channel.pk, group.pk, False, 0, 2**63):
-            reject(tier="share", forward_group=invalid)
-        relation = TelegramBotGroup.objects.create(bot=self.bot, group=group, group_type="supergroup")
-        reject(tier="share", forward_group=group.pk)
-        relation.group_type = "group"
-        relation.save(update_fields=["group_type"])
-        reject(forward_group=group.pk)
-        for tier in ("free", "points", "paid"):
-            reject(tier=tier, forward_group=group.pk)
-        self.assertFalse(TelegramReadingArticle.objects.exists())
-        accepted = self.client.post(ARTICLES, {**payload, "tier": "share", "forward_group": group.pk}, format="json")
-        self.assertEqual(accepted.status_code, 201, accepted.data)
-        self.assertEqual(accepted.data["forward_group_telegram_id"], "-8801")
-
-    def test_publication_checks_forward_group_identity_before_sending(self):
-        group = TelegramGroup.objects.create(telegram_id=-8802, group_type="group")
-        TelegramBotGroup.objects.create(bot=self.bot, group=group, group_type="group")
-        article = TelegramReadingArticle.objects.create(
-            bot=self.bot, channel=self.channel, tier="share", forward_group=group, title="指定群",
-        )
-        url = f"{ARTICLES}{article.pk}/publish/"
-        payload = {
-            "expected_updated_at": article.updated_at.isoformat(),
-            "expected_telegram_bot_id": str(self.bot.telegram_id),
-            "expected_channel_telegram_id": str(self.channel.telegram_id),
-        }
-        key = "expected_forward_group_telegram_id"
-        with patch("botcore.api.reading.publish_article", return_value=article) as send:
-            for extra in ({}, {key: None}, {key: 1}):
-                rejected = self.client.post(url, {**payload, **extra}, format="json")
-                self.assertEqual(rejected.status_code, 400, rejected.data)
-                self.assertIn(key, rejected.data)
-            payload[key] = str(group.telegram_id)
-            TelegramGroup.objects.filter(pk=group.pk).update(telegram_id=-8803)
-            self.assertEqual(self.client.post(url, payload, format="json").status_code, 409)
-            send.assert_not_called()
-            payload[key] = "-8803"
-            self.assertEqual(self.client.post(url, payload, format="json").status_code, 200)
-            send.assert_called_once()
 
     def test_grant_replay_returns_original_expiry_and_conflicts_with_changed_intent(self):
         article = TelegramReadingArticle.objects.create(bot=self.bot, channel=self.channel)

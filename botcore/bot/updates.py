@@ -44,7 +44,6 @@ from botcore.private_notices.callbacks import NoticeCallback, notice_reply, pars
 from botcore.private_notices.incoming import process_business_update
 from botcore.reading import READING_COMMANDS
 from botcore.reading.callbacks import ReadingCallback, parse_reading_callback
-from botcore.reading.forwards import is_group_forward, record_group_forward
 from botcore.reading.menu import PointCallback, parse_point_callback, reading_menu
 from botcore.reading.services import (
     reading_callback_replies, record_chosen_inline_result, record_inline_query, refresh_reading_reply,
@@ -321,8 +320,6 @@ def _record_update(
         return receipt, UpdateResult(user_id=int(message.sender["id"]), group_id=group_id, command=message.command)
 
     result, welcome_users, user = _capture_message(message, bot, telegram_bot_id)
-    if reading_entry and module_enabled("reading") and record_group_forward(message.message, bot, telegram_bot_id, user):
-        return receipt, replace(result, command=None)
     # 私聊用户行已锁定。监听变更、客服任务和待发回复沿用更新回执事务。
     receipt.pending_replies = _plan_replies(
         message, bot, welcome_users, telegram_bot_id, receipt_id=receipt.pk, user=user,
@@ -620,9 +617,7 @@ def handle_update(
         return UpdateResult()
 
     bot = bot or TelegramBot.load_default()
-    reading_entry = message.command in READING_COMMANDS or (
-        is_group_forward(message.message) and module_enabled("reading")
-    )
+    reading_entry = message.command in READING_COMMANDS
     if (
         message.command is None and message.private_user_id is not None and message.text
         and len(message.text) <= 64 and not is_id_share(message.message) and module_enabled("reading")
