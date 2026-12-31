@@ -15,6 +15,7 @@ from botcore.models import (
     TelegramReadingArticle,
     TelegramReadingReward,
     TelegramReadingSettings,
+    TelegramReadingShareCard,
 )
 from botcore.reading.services import PublicationConflict, article_reply_markup, inline_results, publish_article
 from botcore.tests.test_reading_points import PointsFixture
@@ -189,10 +190,19 @@ class ReadingForwardTests(PointsFixture, TestCase):
         self._view(self.article, allowed=True)
         self.clock.return_value += timedelta(hours=6)
         self.assertIn("04:00", self._view(self.article, allowed=False))
+        expiry = TelegramReadingReward.objects.get().article_expires_at
         self.assertEqual(self.submit(self._forward()), [])
-        self.assertEqual(TelegramReadingReward.objects.count(), 1)
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, expiry)
+        self.assertEqual(TelegramReadingShareCard.objects.count(), 1)
+        self.assertIn("04:00", self._view(self.article, allowed=False))
         self.clock.return_value += timedelta(days=1)
         self.assertIn(self.group.title, self._view(self.article, allowed=False))
+        self.assertEqual(self.submit(self._forward()), [])
+        self._view(self.article, allowed=True)
+        self.assertCountEqual(
+            TelegramReadingReward.objects.values_list("article_expires_at", flat=True),
+            [expiry, self.clock.return_value + timedelta(hours=6)],
+        )
 
     def test_paused_rewards_or_reading_module_block_native_forward(self):
         TelegramReadingSettings.objects.filter(bot=self.bot).update(rewards_enabled=False)

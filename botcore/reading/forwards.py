@@ -64,15 +64,22 @@ def record_group_forward(message: dict, bot: TelegramBot, telegram_bot_id: int, 
     if expires <= now:
         return True
     key = forward_reward_key(article, user, sent)
-    if not TelegramReadingReward.objects.filter(**key).exists():
-        card = TelegramReadingShareCard.objects.create(
+
+    def make_card() -> TelegramReadingShareCard:
+        return TelegramReadingShareCard.objects.create(
             bot=bot, telegram_bot_id=telegram_bot_id, article=article, sharer=user,
             result_id=f"forward:{message['message_id']}", target_chat_instance=key["target_chat_instance"],
             target_chat_id=target["id"], target_chat_type=target["type"], selected_at=sent,
             rewarded_at=now, expires_at=expires,
         )
-        TelegramReadingReward.objects.create(
-            **key, channel_id=article.channel_id, card=card, clicker=user,
-            minutes=minutes, article_expires_at=expires,
-        )
+
+    # 先按业务日查重。仅在 get_or_create 的创建事务中建卡，唯一冲突会同时回滚卡片。
+    # 已到期仍占用当天名额，下一奖励日使用新的键，原记录及到期时间不变。
+    TelegramReadingReward.objects.get_or_create(
+        **key,
+        defaults={
+            "channel_id": article.channel_id, "card": make_card, "clicker": user,
+            "minutes": minutes, "article_expires_at": expires,
+        },
+    )
     return True
