@@ -120,6 +120,7 @@ class Reply(TypedDict):
     reminder_detail: NotRequired[list[int]]
     reading_part: NotRequired[dict[str, Any]]
     reading_preview: NotRequired[bool]
+    ephemeral_callback_id: NotRequired[str]
     inline_query_id: NotRequired[str]
     inline_results: NotRequired[list[dict[str, Any]]]
     cache_time: NotRequired[int]
@@ -387,12 +388,19 @@ def _record_reading_update(
         user_id = callback.sender_id
         if created:
             receipt.pending_replies = reading_callback_replies(callback, bot, telegram_bot_id)
-        elif receipt.pending_replies and not {"reading_part", "reading_preview"}.intersection(
-            receipt.pending_replies[0],
-        ):
-            # 旧版回执可能含完整正文。只重建同一读者的未确认回复，不重做奖励或触碰空回执。
-            if receipt.pending_replies[0].get("chat_id") == user_id:
+        elif receipt.pending_replies:
+            # 旧版单篇阅读曾向私聊投递。升级后只为原读者重建临时回复，不重做奖励。
+            first = receipt.pending_replies[0]
+            part = first.get("reading_part")
+            if "ephemeral_callback_id" in first or first.get("chat_id") != user_id:
+                return receipt, user_id
+            if part is None:
+                # 旧摘要没有文章类型，旧回执还可能包含完整正文，按当前权限重新生成。
                 receipt.pending_replies = reading_callback_replies(callback, bot, telegram_bot_id, allow_reward=False)
+                receipt.save(update_fields=["pending_replies"])
+            elif part.get("tier") == "share":
+                # 保留原来的版本和页码，重试时仍然要重新鉴权。后续页由读者点击领取。
+                receipt.pending_replies = [{**first, "ephemeral_callback_id": callback.callback_id}]
                 receipt.save(update_fields=["pending_replies"])
     else:
         inline = "inline_query" in update
@@ -426,6 +434,11 @@ def _resolve_quote(reply: Reply) -> Reply:
 
 def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
     """菜单位置仅用于确认回执，不能作为 Bot API 的参数发送。"""
+    if "ephemeral_callback_id" in reply:
+        transport.send_ephemeral_message(
+            callback_query_id=reply["ephemeral_callback_id"], text=reply["text"], reply_markup=reply["reply_markup"],
+        )
+        return
     outgoing = reply.copy()
     inline_query_id = outgoing.pop("inline_query_id", None)
     if inline_query_id is not None:
@@ -492,6 +505,7 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
             reading_part = "reading_part" in reply
             final_part = False
             if reading_part:
+                ephemeral = reply.get("ephemeral_callback_id")
                 rendered, final_part = refresh_reading_reply(
                     reply, receipt.bot_id, receipt.telegram_bot_id, transport, followed,
                 )
@@ -504,7 +518,9 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                     }
                 else:
                     reply = rendered
-            elif "inline_query_id" not in reply:
+                if ephemeral is not None:
+                    reply["ephemeral_callback_id"] = ephemeral
+            elif "inline_query_id" not in reply and "ephemeral_callback_id" not in reply:
                 reply = refresh_recharge_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
                 reply = refresh_reminder_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
@@ -568,10 +584,16 @@ def handle_update(
         bot = bot or TelegramBot.load_default()
         receipt, user_id = _record_reading_update(update, reading_callback, bot, _public_bot_id(transport), update_id)
         if reading_callback is not None:
+            # 临时回复只有 15 秒投递窗口。先发送，再关闭按钮加载提示。
+            ephemeral = receipt.pending_replies and "ephemeral_callback_id" in receipt.pending_replies[0]
             try:
-                transport.answer_callback_query(reading_callback.callback_id)
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
+                if ephemeral:
+                    return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))
+            finally:
+                try:
+                    transport.answer_callback_query(reading_callback.callback_id)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
         return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))
 
     if "channel_post" in update:

@@ -1,4 +1,4 @@
-"""用假 Telegram 传输核对分享者、点击者和付费读者的实际私聊回执。"""
+"""用假 Telegram 传输核对分享者、点击者和付费读者的实际投递目标。"""
 
 from datetime import timedelta
 from itertools import count
@@ -16,6 +16,8 @@ from botcore.models import (
     TelegramReadingArticle,
     TelegramReadingReward,
     TelegramReadingSettings,
+    TelegramReadingShareCard,
+    TelegramUser,
 )
 from botcore.reading.services import grant_reading_access
 from botcore.tests.test_reading import ReadingTransport
@@ -60,7 +62,7 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
     def _view(self, article, *, allowed, reader=101, hints=(), **kwargs):
         update = self._click(article, reader=reader, **kwargs)
         [(recipient, text, markup)] = self.submit(update)
-        self.assertEqual(recipient, reader)
+        self.assertEqual(recipient, update["callback_query"]["id"] if article.tier == "share" else reader)
         self.assertNotIn("受限正文", str(markup))
         if allowed:
             self.assertIn(article.body, text)
@@ -73,10 +75,19 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
                 self.assertIn(hint, text)
         return update
 
-    def test_first_click_by_someone_else_unlocks_only_the_sharer_and_shared_article(self):
+    def test_sending_immediately_unlocks_only_the_sharer_and_shared_article(self):
         second = self._article(self.article.channel)
+        self._view(self.article, allowed=False, hints=("选择群组或频道", "6 小时"))
         self._share(self.article)
-        self._view(self.article, allowed=False, hints=("分享文章", "6 小时"))
+        reward = TelegramReadingReward.objects.get()
+        self.assertEqual(reward.sharer.telegram_id, 101)
+        self.assertEqual(reward.card.rewarded_at, self.now)
+        self.assertEqual(reward.article_expires_at, self.now + timedelta(hours=6))
+        self.assertIsNone(reward.clicker_id)
+        self.assertIsNone(reward.target_chat_instance)
+        self.assertIsNone(reward.card.clicked_at)
+        self.assertIsNone(reward.card.clicker_id)
+        self._view(self.article, allowed=True)
         self._view(second, card="first", allowed=False)
         self._view(self.article, reader=202, card="first", allowed=False)
         self._view(self.article, reader=202, allowed=False)
@@ -92,17 +103,99 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
     def test_unconfirmed_or_paused_sharing_does_not_unlock_followers(self):
         with patch.object(ReadingTransport, "is_channel_member", return_value=True, create=True):
             self._view(self.article, card="unknown", allowed=False)
-            self._share(self.article)
             self.settings.rewards_enabled = False
             self.settings.save(update_fields=["rewards_enabled"])
+            self._share(self.article)
             [(_, text, _)] = self.submit(self._click(self.article, card="first"))
             self.assertIn("分享奖励已暂停", text)
-            self.assertNotIn("分享文章", text)
+            self.assertNotIn("选择群组或频道", text)
             self.assertNotIn(self.article.body, text)
-            self.clock.return_value += timedelta(hours=self.settings.card_valid_hours)
-            self._view(self.article, card="first", allowed=False, hints=("分享奖励已暂停",))
+            self.settings.rewards_enabled = True
+            self.settings.save(update_fields=["rewards_enabled"])
+            self._share(self.article)
+            self._view(self.article, card="first", allowed=False)
         self.assertFalse(TelegramReadingReward.objects.exists())
         self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_historical_unclaimed_card_does_not_grant_access_on_click_or_replay(self):
+        TelegramReadingShareCard.objects.create(
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, sharer=TelegramUser.objects.create(telegram_id=101),
+            article=self.article, result_id=f"article:{self.article.pk}:group", inline_message_id="first",
+            target_chat_type="group", selected_at=self.now, expires_at=self.now + timedelta(days=2),
+        )
+        self._share(self.article)
+        self._view(self.article, card="first", allowed=False)
+        self.assertFalse(TelegramReadingReward.objects.exists())
+
+    def test_live_legacy_reward_survives_and_api_distinguishes_clicks_from_new_sends(self):
+        sharer = TelegramUser.objects.create(telegram_id=101)
+        other = TelegramUser.objects.create(telegram_id=202)
+        card = TelegramReadingShareCard.objects.create(
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, sharer=sharer, article=self.article,
+            result_id=f"article:{self.article.pk}:group", inline_message_id="historical",
+            target_chat_type="group", selected_at=self.now, rewarded_at=self.now,
+            clicked_at=self.now, clicker=other, target_chat_instance="old-group",
+        )
+        legacy = TelegramReadingReward.objects.create(
+            bot=self.bot, telegram_bot_id=self.bot.telegram_id, channel=self.article.channel,
+            sharer=sharer, clicker=other, card=card, target_chat_instance="old-group",
+            scope_article_id=self.article.pk, reward_date=self.now.date(), minutes=30,
+            article_expires_at=self.now + timedelta(minutes=30),
+        )
+        self._view(self.article, allowed=True)
+        self._view(self.article, reader=202, allowed=False)
+        self._share(self.article)
+        self.assertEqual(TelegramReadingReward.objects.get().pk, legacy.pk)
+        self.clock.return_value = legacy.article_expires_at
+        self._view(self.article, allowed=False)
+        self._share(self.article, card="fresh")
+        self._view(self.article, allowed=True)
+        response = self.client.get("/api/reading/rewards/", {"bot": self.bot.pk})
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()["results"]
+        self.assertCountEqual(
+            [(row["clicker_present"], row["target_chat_instance"]) for row in rows],
+            [(True, "old-group"), (False, "")],
+        )
+        for row in rows:
+            self.assertNotIn("clicker", row)
+            self.assertNotIn("clicker_id", row)
+
+    def test_card_sent_while_already_unlocked_cannot_be_claimed_after_tier_change(self):
+        self._share(self.article)
+        self._share(self.article, card="repeat")
+        self.article.tier = "points"
+        self.article.save(update_fields=["tier"])
+        self._view(self.article, card="repeat", allowed=False)
+        self.assertEqual(TelegramReadingReward.objects.count(), 1)
+        self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_failed_reward_rolls_back_receipt_and_card_then_retries_once(self):
+        update = {"update_id": next(self.ids), "chosen_inline_result": {
+            "result_id": f"article:{self.article.pk}:channel", "inline_message_id": "first", "from": {"id": 101},
+        }}
+        with patch.object(TelegramReadingReward, "save", side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.submit(update)
+        self.assertFalse(self.bot.update_receipts.exists())
+        self.assertFalse(TelegramReadingShareCard.objects.exists())
+        self.assertFalse(TelegramReadingReward.objects.exists())
+        self.submit(update)
+        self.submit(update)
+        self.assertEqual(TelegramReadingReward.objects.get().card.target_chat_type, "channel")
+
+    def test_incomplete_chosen_or_ineligible_destination_does_not_grant(self):
+        valid = {
+            "result_id": f"article:{self.article.pk}:supergroup", "inline_message_id": "card", "from": {"id": 101},
+        }
+        for changes in (
+            {"result_id": f"article:{self.article.pk}:private"}, {"inline_message_id": None},
+            {"inline_message_id": ""}, {"from": {"id": 101, "is_bot": True}}, {"from": {"id": True}},
+        ):
+            self.submit({"update_id": next(self.ids), "chosen_inline_result": valid | changes})
+        self.assertFalse(TelegramReadingShareCard.objects.exists())
+        self.assertFalse(TelegramReadingReward.objects.exists())
+        self.submit({"update_id": next(self.ids), "chosen_inline_result": valid})
+        self.assertEqual(TelegramReadingReward.objects.get().card.target_chat_type, "supergroup")
 
     def test_shorter_cap_limits_the_preview_and_first_grant(self):
         self.settings.cumulative_access_limit_minutes = 30
@@ -159,7 +252,9 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
         self.assertEqual(TelegramReadingReward.objects.count(), 3)
         self.assertEqual(TelegramReadingAccess.objects.get().expires_at, legacy.expires_at)
 
-    def test_replay_does_not_extend_access_and_each_new_target_starts_at_first_click(self):
+    def test_replay_and_new_shares_never_extend_live_access_but_a_fresh_send_after_expiry_unlocks(self):
+        # 把两次有效分享安排在同一个北京时间 04:00 起算的奖励日内。
+        self.now = self.clock.return_value = self.now.replace(hour=1)
         self._share(self.article)
         update = self._view(self.article, card="first", allowed=True)
         self.clock.return_value += timedelta(minutes=30)
@@ -172,14 +267,18 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
         self._share(self.article, card="second")
         self.clock.return_value += timedelta(minutes=30)
         self._view(self.article, card="second", target="group-b", allowed=True)
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.now + timedelta(hours=6))
+        self.clock.return_value = self.now + timedelta(hours=6)
+        self._share(self.article, card="second")
+        self._share(self.article)
+        self._view(self.article, allowed=False)
+        self._share(self.article, card="fresh")
+        self._view(self.article, allowed=True)
+        self.assertEqual(TelegramReadingReward.objects.order_by().values("reward_date").distinct().count(), 1)
         self.assertCountEqual(
             TelegramReadingReward.objects.values_list("article_expires_at", flat=True),
-            [self.now + timedelta(hours=6), self.now + timedelta(hours=7)],
+            [self.now + timedelta(hours=6), self.now + timedelta(hours=12)],
         )
-        self.clock.return_value = self.now + timedelta(hours=6)
-        self._view(self.article, allowed=True)
-        self.clock.return_value += timedelta(hours=1)
-        self._view(self.article, allowed=False)
 
     def test_shorter_configured_duration_applies_even_with_a_higher_cap(self):
         self.settings.reward_minutes = 45
@@ -193,14 +292,14 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
     def test_retry_rechecks_share_expiry_before_sending_and_never_regrants(self):
         self._share(self.article)
         update = self._click(self.article, card="first")
-        with patch.object(ReadingTransport, "send_message", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+        with patch.object(ReadingTransport, "send_ephemeral_message", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             self.submit(update)
         receipt = self.bot.update_receipts.get(update_id=update["update_id"])
         self.assertIn("reading_part", receipt.pending_replies[0])
         self.assertNotIn(self.article.body, str(receipt.pending_replies))
         self.clock.return_value += timedelta(hours=6)
         [(recipient, text, _)] = self.submit(update)
-        self.assertEqual(recipient, 101)
+        self.assertEqual(recipient, update["callback_query"]["id"])
         self.assertNotIn(self.article.body, text)
         self.assertEqual(TelegramReadingReward.objects.count(), 1)
         self._view(self.article, card="first", allowed=False)

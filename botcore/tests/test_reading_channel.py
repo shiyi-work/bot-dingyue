@@ -1,0 +1,131 @@
+"""本地模拟两位读者从频道选择目标、发送卡片和阅读的完整 Bot API 请求。"""
+
+import json
+from datetime import timedelta
+from itertools import count
+from unittest.mock import patch
+
+from django.test import TestCase
+
+from botcore.bot.transport import TelegramBotAPITransport, TelegramReplyRejected
+from botcore.bot.updates import handle_update
+from botcore.models import (
+    TelegramBotGroup, TelegramGroup, TelegramReadingArticle, TelegramReadingReward,
+    TelegramReadingShareCard,
+)
+from botcore.reading.services import article_reply_markup
+from botcore.tests.test_reading_points import PointsFixture
+from botcore.tron.telegram_message import telegram_text_length
+
+
+class ChannelReadingTests(PointsFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ids = count(1)
+        channel = TelegramGroup.objects.create(telegram_id=-1007101, group_type="channel")
+        TelegramBotGroup.objects.create(bot=self.bot, group=channel, group_type="channel")
+        self.article = TelegramReadingArticle.objects.create(
+            bot=self.bot, channel=channel, tier="share", title="频道文章", summary="公开摘要", body="仅分享者可见",
+        )
+        self.transport = TelegramBotAPITransport("7001:synthetic")
+        self.api = self.enterContext(patch.object(self.transport, "_request"))
+        [[share, read]] = article_reply_markup(self.article, channel_post=True)["inline_keyboard"]
+        self.share = share["callback_data"]
+        self.read = read["callback_data"]
+
+    def _update(self, **incoming):
+        self.api.reset_mock()
+        handle_update({"update_id": next(self.ids), **incoming}, self.transport, bot=self.bot)
+        return [item.args for item in self.api.call_args_list]
+
+    def _tap(self, data, user=101):
+        query_id = str(next(self.ids))
+        outgoing = self._update(callback_query={
+            "id": query_id, "data": data, "from": {"id": user}, "chat_instance": "channel",
+            "message": {"message_id": 4, "chat": {"id": self.article.channel.telegram_id, "type": "channel"}},
+        })
+        self.assertEqual([method for method, _ in outgoing], ["sendMessage", "answerCallbackQuery"])
+        payload = outgoing[0][1]
+        self.assertNotIn("chat_id", payload)
+        self.assertEqual(json.loads(payload["ephemeral_message_parameters"]), {"callback_query_id": query_id})
+        self.assertEqual(outgoing[1][1], {"callback_query_id": query_id})
+        return payload["text"], json.loads(payload.get("reply_markup", "{}")).get("inline_keyboard", [])
+
+    def _choose(self):
+        text, [[button]] = self._tap(self.share)
+        self.assertNotIn(self.article.body, text)
+        chooser = button["switch_inline_query_chosen_chat"]
+        [(method, result)] = self._update(inline_query={
+            "id": "preview", "from": {"id": 101}, "chat_type": "supergroup", "query": chooser["query"],
+        })
+        self.assertEqual(method, "answerInlineQuery")
+        [card] = json.loads(result["results"])
+        self.assertNotIn(self.article.body, str(card))
+        return card["id"]
+
+    def _send(self, result):
+        self.assertEqual(self._update(chosen_inline_result={
+            "from": {"id": 101}, "result_id": result, "inline_message_id": "sent-card",
+        }), [])
+
+    def test_cancel_then_send_unlocks_only_sender_without_start_or_card_click(self):
+        self._choose()
+        self.assertFalse(TelegramReadingShareCard.objects.exists())
+        for reader in (101, 202):
+            self.assertNotIn(self.article.body, self._tap(self.read, reader)[0])
+        self.assertFalse(TelegramReadingReward.objects.exists())
+        self._send(self._choose())
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.now + timedelta(hours=6))
+        self.assertIn(self.article.body, self._tap(self.read)[0])
+        self.assertNotIn(self.article.body, self._tap(self.read, 202)[0])
+        self.assertFalse(self.bot.update_receipts.exclude(pending_replies=[]).exists())
+
+    def test_long_article_rechecks_reader_expiry_and_version_for_each_page(self):
+        self.article.body = "🌊" * 4096
+        self.article.save(update_fields=["body"])
+        self._send(self._choose())
+        first, [[button]] = self._tap(self.read)
+        second, [[last]] = self._tap(button["callback_data"])
+        third, buttons = self._tap(last["callback_data"])
+        self.assertFalse(buttons)
+        self.assertEqual(first + second + third, f"{self.article.title}\n\n{self.article.body}")
+        for text in [first, second, third]:
+            self.assertLessEqual(telegram_text_length(text), 4096)
+        data = button["callback_data"]
+        self.assertLessEqual(len(data.encode()), 64)
+        self.assertNotIn("🌊", self._tap(data, 202)[0])
+        self.clock.return_value += timedelta(hours=6)
+        self.assertNotIn("🌊", self._tap(data)[0])
+        self.clock.return_value = self.now + timedelta(seconds=1)
+        self.article.save(update_fields=["updated_at"])
+        self.assertIn("已变更", self._tap(data)[0])
+
+    def test_rejected_ephemeral_acknowledges_callback_without_private_or_public_fallback(self):
+        self._send(self._choose())
+        self.api.side_effect = [TelegramReplyRejected(400), True]
+        with self.assertLogs("botcore.services.telegram", level="ERROR"):
+            self._tap(self.read)
+        self.assertFalse(self.bot.update_receipts.exclude(pending_replies=[]).exists())
+
+    def test_upgrade_keeps_pending_body_version_and_never_retries_in_private(self):
+        self._send(self._choose())
+        update_id = next(self.ids)
+        self.bot.update_receipts.create(telegram_bot_id=7001, update_id=update_id, pending_replies=[{
+            "chat_id": 101, "text": "", "reply_markup": None, "reading_part": {
+                "article": self.article.pk, "channel": self.article.channel_id,
+                "tier": "share", "version": self.article.updated_at.isoformat(), "index": 0,
+            },
+        }])
+        self.clock.return_value += timedelta(seconds=1)
+        self.article.save(update_fields=["updated_at"])
+        self.api.reset_mock()
+        handle_update({"update_id": update_id, "callback_query": {
+            "id": "original", "data": self.read, "from": {"id": 101}, "chat_instance": "channel",
+            "message": {"message_id": 4, "chat": {"id": self.article.channel.telegram_id, "type": "channel"}},
+        }}, self.transport, bot=self.bot)
+        [sent, answered] = self.api.call_args_list
+        self.assertEqual(answered.args[0], "answerCallbackQuery")
+        payload = sent.args[1]
+        self.assertNotIn("chat_id", payload)
+        self.assertIn("已变更", payload["text"])
+        self.assertEqual(json.loads(payload["ephemeral_message_parameters"]), {"callback_query_id": "original"})

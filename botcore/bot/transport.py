@@ -86,6 +86,10 @@ class TelegramTransport(Protocol):
         entities: list[dict[str, Any]] | None = None,
     ) -> None: ...
 
+    def send_ephemeral_message(
+        self, *, callback_query_id: str, text: str, reply_markup: dict[str, Any] | None = None,
+    ) -> None: ...
+
     def edit_message_text(
         self,
         chat_id: int,
@@ -197,6 +201,21 @@ class TelegramBotAPITransport:
         entities: list[dict[str, Any]] | None = None,
     ) -> None:
         self._request_message("sendMessage", self._text_payload(chat_id, text, reply_markup, entities))
+
+    def send_ephemeral_message(
+        self, *, callback_query_id: str, text: str, reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        """仅向点按钮的客户端发送临时回复，拒绝或超时均不改发普通消息。"""
+        if not isinstance(callback_query_id, str) or not callback_query_id.strip():
+            raise ValueError("临时回复需要按钮回调编号。")
+        # 省略会话和收件人，即使服务端不支持临时消息，也没有可投递正文的普通目标。
+        payload = {
+            "text": text,
+            "ephemeral_message_parameters": json.dumps({"callback_query_id": callback_query_id}),
+        }
+        if reply_markup:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        self._request_message("sendMessage", payload)
 
     def edit_message_text(
         self,

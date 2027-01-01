@@ -253,7 +253,7 @@ it('提示目标会话的奖励重置时间，保存时保留已关闭的开关�
   });
 });
 
-it('切换机器人后忽略迟到设置和奖励，保留点击记录状态', async () => {
+it('切换机器人后忽略迟到设置和奖励，区分分享即解锁与点击获奖', async () => {
   const first = pendingResponse();
   const router = await mount(async () => {
     await first.promise;
@@ -272,11 +272,12 @@ it('切换机器人后忽略迟到设置和奖励，保留点击记录状态', a
   await openTab('奖励记录');
   await vi.waitFor(() => expect(pane()?.textContent).toContain('频道-2'));
   expect(pane()?.textContent).not.toContain('频道-1');
+  expect(pane()?.textContent).toContain('获奖方式');
   expect(pane()?.querySelector('tr[data-row-key="1"]')?.textContent).toContain(
-    '无记录',
+    '分享成功',
   );
   expect(pane()?.querySelector('tr[data-row-key="2"]')?.textContent).toContain(
-    '已记录',
+    '卡片点击',
   );
 });
 
@@ -397,7 +398,7 @@ it('分享或付费需逐篇选择，取消后新建仍默认积分订阅', asyn
   await vi.waitFor(() => expect(pointsSelected()).toBe(true));
   await selectTier('share');
   expect(document.body.textContent).toContain('分享奖励已关闭');
-  expect(document.body.textContent).toContain('只能限时阅读这一篇');
+  expect(document.body.textContent).toContain('只解锁所分享的这一篇');
   expect(document.body.textContent).toContain('有效付费订阅者可直接阅读');
   await click('取消');
   await click('新建文章');
@@ -424,7 +425,9 @@ it('选择分享或付费时提醒未配置解锁方式，切换机器人后按�
   await vi.waitFor(() =>
     expect(dialog()?.textContent).toContain('本篇可读 6 小时'),
   );
-  expect(dialog()?.textContent).toContain('多次奖励不叠加');
+  expect(dialog()?.textContent).toContain('Telegram 确认发送后');
+  expect(dialog()?.textContent).toContain('重复分享不会延长有效期');
+  expect(dialog()?.textContent).toContain('到期后可重新分享');
   expect(dialog()?.textContent).toContain('目前只能通过分享解锁');
   expect(dialog()?.textContent).not.toContain('分享奖励已关闭');
 });
@@ -485,8 +488,7 @@ it.each(['points', 'share', 'free'])(
   },
 );
 
-it('分享或付费的发布确认只预览公开摘要并提示解锁条件', async () => {
-  await mount(undefined, { articles: true });
+async function openSharePublishPreview() {
   const publish = await vi.waitFor(() => {
     const actions = pane()?.querySelectorAll<HTMLButtonElement>(
       'tr[data-row-key="4"] button',
@@ -498,16 +500,39 @@ it('分享或付费的发布确认只预览公开摘要并提示解锁条件', a
     return action;
   });
   publish.click();
+}
+
+it('分享或付费的发布确认只预览公开摘要并提示解锁条件', async () => {
+  await mount(undefined, { articles: true });
+  await openSharePublishPreview();
   await vi.waitFor(() => {
     const text = document.querySelector(
       '.ant-modal-confirm-content',
     )?.textContent;
     expect(text).toContain('分享或付费');
     expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
-    expect(text).toContain('频道只会收到标题、摘要和「查看文章」按钮');
-    expect(text).toContain('在机器人私聊中点「分享文章」');
+    expect(text).toContain('「分享解锁」和「查看全文」');
+    expect(text).toContain('正文仅本人临时可见');
+    expect(text).not.toContain('私聊');
     expect(text).toContain('公开摘要第一行');
     expect(text).not.toContain('受限内容');
+  });
+});
+
+it('分享奖励启用时在发布预览显示实际时长和频道内阅读方式', async () => {
+  const router = await mount(undefined, { articles: true });
+  await router.replace('/admin/reading?bot=2');
+  await vi.waitFor(() =>
+    expect(callsTo('/reading/settings/').at(-1).params.bot).toBe(2),
+  );
+  await openSharePublishPreview();
+  await vi.waitFor(() => {
+    const preview = document.querySelector('.ant-modal-confirm-content');
+    expect(preview?.textContent).toContain(
+      'Telegram 确认发送后，本篇可读 6 小时',
+    );
+    expect(preview?.textContent).toContain('回到频道点「查看全文」');
+    expect(preview?.textContent).not.toContain('受限内容');
   });
 });
 
@@ -586,6 +611,9 @@ it.each(['发布摘要', '删除'])(
       expect(preview?.textContent).toContain('-9007199254740993');
       expect(preview?.textContent).toContain('文章1');
       expect(preview?.textContent).toContain('确认用的第二行');
+      expect(preview?.textContent).toContain('「查看文章」');
+      expect(preview?.textContent).toContain('机器人私聊');
+      expect(preview?.textContent).not.toContain('「分享解锁」');
       expect(preview?.textContent).not.toContain('超长部分');
       expect(preview?.textContent).not.toContain('受限内容');
     }
@@ -620,12 +648,15 @@ it('订阅说明与签到规则可见，商品选择限定同机器人、在售�
     '分享或付费',
     '只解锁所分享的这一篇',
     '不增加积分文章的阅读时长',
-    '每篇每天可获奖一次',
+    '无需点击分享卡片',
+    '取消分享、普通转发或未收到发送回执均不解锁',
+    '到期后可重新分享',
     '其他类型的文章共用同一目标每天一次的额度',
     '内联模式',
     '100%',
   ])
     expect(pane()?.textContent).toContain(copy);
+  expect(pane()?.textContent).not.toContain('每篇每天可获奖一次');
   await choose('选择付费订阅商品', '订阅商品8 · #8 · 5.00 USDT / 30 天');
   expect(request).toHaveBeenCalledWith(
     expect.objectContaining({

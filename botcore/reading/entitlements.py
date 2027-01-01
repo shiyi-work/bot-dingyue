@@ -33,6 +33,17 @@ def paid_subscription(
     ).first()
 
 
+def has_article_reward(
+    *, bot: TelegramBot, telegram_bot_id: int, article: TelegramReadingArticle, user: TelegramUser, now: datetime,
+) -> bool:
+    """按同一范围核验单篇有效期，读取和再次分享都承认旧版已发出的单篇奖励。"""
+    return TelegramReadingReward.objects.filter(
+        bot=bot, telegram_bot_id=telegram_bot_id, channel_id=article.channel_id,
+        sharer=user, scope_article_id=article.pk, card__article_id=article.pk,
+        article_expires_at__gt=now,
+    ).exists()
+
+
 def has_reading_access(
     *, bot: TelegramBot, article: TelegramReadingArticle, user: TelegramUser, now: datetime,
     telegram_bot_id: int,
@@ -43,11 +54,9 @@ def has_reading_access(
     if article.tier == TelegramReadingArticle.Tier.PAID:
         return paid_subscription(bot, telegram_bot_id, user, now) is not None
     if article.tier == TelegramReadingArticle.Tier.SHARE:
-        return TelegramReadingReward.objects.filter(
-            bot=bot, telegram_bot_id=telegram_bot_id, channel_id=article.channel_id,
-            sharer=user, scope_article_id=article.pk, card__article_id=article.pk,
-            article_expires_at__gt=now,
-        ).exists() or paid_subscription(bot, telegram_bot_id, user, now) is not None
+        return has_article_reward(
+            bot=bot, telegram_bot_id=telegram_bot_id, article=article, user=user, now=now,
+        ) or paid_subscription(bot, telegram_bot_id, user, now) is not None
     if article.tier != TelegramReadingArticle.Tier.POINTS:
         return False
     return ReadingPointAccount.objects.filter(

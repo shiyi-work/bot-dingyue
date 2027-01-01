@@ -132,7 +132,10 @@ class ReadingConcurrencyTests(TransactionTestCase):
             self.assertFalse(transport.messages)
             return
         self.assertEqual(result.replies_sent, 1)
-        self.assertEqual([m[0] for m in transport.messages], [update["callback_query"]["from"]["id"]])
+        query = update["callback_query"]
+        article_id = query["data"].split(":")[1]
+        single = TelegramReadingArticle.objects.filter(pk=article_id, tier="share").exists()
+        self.assertEqual([m[0] for m in transport.messages], [query["id"] if single else query["from"]["id"]])
         return transport.messages[0][1]
 
     def _race(self, first, second):
@@ -233,14 +236,25 @@ class ReadingConcurrencyTests(TransactionTestCase):
         self.assertEqual(self._expiry(), self.start + timedelta(hours=1))
         self.assertEqual(TelegramReadingAccess.objects.count(), 1)
 
-    def test_single_article_concurrent_clicks_only_unlock_the_sharers_article_once(self):
+    def test_concurrent_sends_to_different_targets_only_start_one_article_window(self):
+        self.article.tier = "share"
+        self.article.save(update_fields=["tier"])
+        self._race(self._share(), self._share(2, "second"))
+        self._race(self._share(3), self._share(4, "second"))
+        self.assertEqual(TelegramReadingShareCard.objects.count(), 2)
+        self._assert_grants((101, None))
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.start + timedelta(hours=1))
+        self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_single_article_concurrent_clicks_only_read_the_existing_reward(self):
         self.article.tier = "share"
         self.article.save(update_fields=["tier"])
         self._submit(self._share(), self.bot)
+        self._assert_grants((101, None))
         sharer, other = self._race(self._click(10), self._click(11, user=202))
         self.assertIn(self.article.body, sharer)
         self.assertNotIn(self.article.body, other)
-        self._assert_grants((101, "group-a"))
+        self._assert_grants((101, None))
         grant = TelegramReadingReward.objects.get()
         self.assertEqual(
             (grant.scope_article_id, grant.article_expires_at), (self.article.pk, self.start + timedelta(hours=1)),
@@ -256,7 +270,7 @@ class ReadingConcurrencyTests(TransactionTestCase):
         self._submit(self._share(2, "second", second), self.bot)
         replies = self._race(self._click(10), self._click(11, card="second", article=second))
         self.assertEqual(replies, [f"{item.title}\n\n{item.body}" for item in (self.article, second)])
-        self._assert_grants((101, "group-a"), (101, "group-a"))
+        self._assert_grants((101, None), (101, None))
         self.assertCountEqual(
             TelegramReadingReward.objects.values_list("scope_article_id", flat=True), [self.article.pk, second.pk],
         )

@@ -96,7 +96,7 @@ const tiers = {
   },
   share: {
     name: '分享或付费',
-    help: '分享这篇文章并通过核验后，分享者只能限时阅读这一篇。有效付费订阅者可直接阅读。分享其他文章、关注、积分兑换和手工授权均不能解锁。',
+    help: '分享成功后只解锁所分享的这一篇，不增加积分文章的阅读时长。有效付费订阅者可直接阅读。关注、积分兑换和手工授权均不能解锁本篇。',
     color: 'purple',
   },
 } satisfies Record<
@@ -172,7 +172,7 @@ const shareNotice = computed(() => {
   );
   const duration =
     minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`;
-  const notice = `分享核验通过后，本篇可读 ${duration}。多次奖励不叠加，以最晚到期时间为准。`;
+  const notice = `Telegram 确认发送后，本篇可读 ${duration}。重复分享不会延长有效期，到期后可重新分享。`;
   return saved.paid_product
     ? notice
     : `${notice}未绑定订阅商品，目前只能通过分享解锁。`;
@@ -265,7 +265,7 @@ const rewardColumns = [
     dataIndex: 'sharer_telegram_id',
     key: 'sharer_telegram_id',
   },
-  { title: '点击者记录', dataIndex: 'clicker_present', key: 'clicker_present' },
+  { title: '获奖方式', dataIndex: 'clicker_present', key: 'clicker_present' },
   { title: '奖励时长（分钟）', dataIndex: 'minutes', key: 'minutes' },
   { title: '奖励归属日', dataIndex: 'reward_date', key: 'reward_date' },
   { title: '创建时间', dataIndex: 'created_at', key: 'created_at' },
@@ -493,8 +493,11 @@ function confirmPublish(article: TelegramReadingArticle) {
       ),
       h(
         'p',
-        '频道只会收到标题、摘要和「查看文章」按钮。读者可在机器人私聊中点「分享文章」。若网络结果不明确，请先核对频道。',
+        article.tier === 'share'
+          ? '频道只公开标题、摘要及「分享解锁」和「查看全文」两个按钮。读者回到频道点「查看全文」，正文仅本人临时可见。'
+          : '频道只会收到标题、摘要和「查看文章」按钮。读者可在机器人私聊中点「分享文章」。',
       ),
+      h('p', '若网络结果不明确，请先核对频道。'),
     ]),
     okText: '发布',
     cancelText: '取消',
@@ -720,7 +723,7 @@ watch(
 <template>
   <ManagementPage
     title="Telegram 限时阅读"
-    description="频道只展示标题、摘要和按钮。读者点击「查看文章」后，机器人按文章的阅读权限核验资格，在私聊中发送全文。"
+    description="频道只公开标题、摘要和按钮。「分享或付费」文章可在频道内阅读，正文仅本人临时可见。其他类型的全文由机器人私聊发送。"
   >
     <Alert
       v-if="!allowed"
@@ -956,10 +959,11 @@ watch(
                     100%。
                   </p>
                   <p class="form-help">
-                    读者先在频道点「查看文章」，再在机器人私聊中点「分享文章」把卡片发到群组或频道。本人或他人点击卡片上的「查看文章」后，只有分享者获得奖励。原生转发不计奖励，关闭后已有时长仍然有效。
+                    「分享或付费」文章的读者在频道点「分享解锁」，将本篇卡片发到群组或频道。Telegram
+                    确认发送后，分享者即可回到频道点「查看全文」，无需点击分享卡片。取消分享、普通转发或未收到发送回执均不解锁。
                   </p>
                   <p class="form-help">
-                    「分享或付费」只解锁所分享的这一篇，不增加积分文章的阅读时长。分享其他类型的文章只增加来源频道的积分文章阅读时长。
+                    其他类型的文章可在机器人私聊中点「分享文章」。本人或他人点击分享卡片上的「查看文章」后，分享者获得来源频道的积分文章阅读时长。关闭分享奖励后，已有时长仍然有效。
                   </p>
                 </Form.Item>
                 <Form.Item label="每次奖励时长（分钟）">
@@ -980,13 +984,13 @@ watch(
                   />
                   <p class="form-help">
                     可设为 1 至 8760
-                    小时。卡片须在有效期内点击核验。每张卡片只能获奖一次，跨日再点也不加时。
+                    小时。仅用于需点击核验的卡片，每张卡片只能获奖一次。「分享或付费」文章的阅读时长不受此项影响。
                   </p>
                 </Form.Item>
                 <Form.Item label="每日奖励次数">
                   <InputNumber :value="1" disabled />
                   <p class="form-help">
-                    每台机器人单独计算。对于同一分享者和同一目标群组或频道，「分享或付费」每篇每天可获奖一次。其他类型的文章共用同一目标每天一次的额度。不同目标分别计奖，不同用户互不占用名额。
+                    「分享或付费」文章不受每日次数限制。其他类型的文章共用同一目标每天一次的额度。不同机器人、分享者和目标群组或频道分别计算。
                     按分享成功时间确定奖励归属日，每天北京时间 04:00 重置。例如
                     03:59 分享、04:01 点击，奖励仍计入前一天。
                   </p>
@@ -1002,7 +1006,7 @@ watch(
                     placeholder="留空表示不限制"
                   />
                   <p class="form-help">
-                    「分享或付费」每次从卡片核验成功时起算，取每次奖励时长和上限中的较短值。多次奖励不叠加，保留最晚到期时间。积分文章的阅读时长仍可累计至上限。
+                    「分享或付费」从收到发送回执时起算，取每次奖励时长和上限中的较短值。重复分享不会延长有效期，到期后可重新分享。积分文章的阅读时长仍可累计至上限。
                   </p>
                 </Form.Item>
                 <Button
@@ -1060,7 +1064,7 @@ watch(
               >
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'clicker_present'">
-                    {{ record.clicker_present ? '已记录' : '无记录' }}
+                    {{ record.clicker_present ? '卡片点击' : '分享成功' }}
                   </template>
                   <template v-else-if="column.key === 'created_at'">
                     {{ formatDate(record.created_at) }}
@@ -1263,7 +1267,7 @@ watch(
 
 .form-help {
   margin: 0.5rem 0 0;
-  color: var(--bot-muted);
   font-size: 0.8125rem;
+  color: var(--bot-muted);
 }
 </style>

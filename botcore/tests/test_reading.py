@@ -40,6 +40,9 @@ class ReadingTransport:
     def send_message(self, chat_id, text, reply_markup=None, **kwargs):
         self.messages.append((chat_id, text, reply_markup))
 
+    def send_ephemeral_message(self, *, callback_query_id, text, reply_markup=None):
+        self.messages.append((callback_query_id, text, reply_markup))
+
     def edit_message_text(self, chat_id, message_id, text, reply_markup=None, **kwargs):
         self.messages.append((chat_id, text, reply_markup))
 
@@ -359,20 +362,20 @@ class TelegramReadingTests(TestCase):
         self.assertEqual(TelegramReadingAccess.objects.get().expires_at, expiry)
         self.assertEqual(TelegramReadingReward.objects.count(), 1)
 
-    def test_channel_click_offers_sharing_in_private_and_inline_card_keeps_both_actions(self):
+    def test_channel_click_offers_ephemeral_sharing_and_inline_card_keeps_both_actions(self):
         self.article.tier = TelegramReadingArticle.Tier.SHARE
         self.article.save(update_fields=["tier"])
-        read = {"text": "查看文章", "callback_data": f"lr:{self.article.pk}"}
+        read = {"text": "查看全文", "callback_data": f"lr:{self.article.pk}"}
         handle_update({"update_id": 1, "callback_query": {
             "id": "channel-click", "from": {"id": 101}, "data": read["callback_data"],
             "chat_instance": "source-channel",
             "message": {"message_id": 88, "chat": {"id": self.channel.telegram_id, "type": "channel"}},
         }}, self.transport, self.bot)
         [(recipient, text, markup)] = self.transport.messages
-        self.assertEqual(recipient, 101)
+        self.assertEqual(recipient, "channel-click")
         self.assertIn(self.article.summary, text)
         self.assertNotIn(self.article.body, str(self.transport.messages))
-        [share] = [button for row in markup["inline_keyboard"] for button in row if button["text"] == "分享文章"]
+        [share] = [button for row in markup["inline_keyboard"] for button in row if button["text"] == "选择群组或频道"]
         chooser = share["switch_inline_query_chosen_chat"]
         self.assertEqual(chooser, {
             "query": str(self.article.pk), "allow_user_chats": False, "allow_bot_chats": False,
@@ -395,7 +398,7 @@ class TelegramReadingTests(TestCase):
         self.assertEqual(results[0]["input_message_content"]["message_text"], "第一篇文章\n\n这是公开摘要。")
         self.assertNotIn("这是受限全文。", str(results[0]))
         self.assertEqual(results[0]["id"], f"article:{self.article.pk}:group")
-        self.assertEqual(results[0]["reply_markup"], {"inline_keyboard": [[read, share]]})
+        self.assertEqual(results[0]["reply_markup"], {"inline_keyboard": [[read, {**share, "text": "分享解锁"}]]})
         self.assertFalse(TelegramReadingReward.objects.exists())
 
     def test_chosen_card_and_other_account_click_reward_sharer_once(self):

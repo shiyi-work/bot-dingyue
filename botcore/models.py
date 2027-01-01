@@ -505,17 +505,18 @@ class TelegramReadingShareCard(models.Model):
 
 
 class TelegramReadingReward(models.Model):
-    """同一分享日按目标会话去重。单篇分享独立计次和授权，原频道积分奖励共用范围 0。"""
+    """单篇直接按发送回执授权。旧点击奖励按目标会话和分享日去重。"""
 
     bot = models.ForeignKey(TelegramBot, on_delete=models.CASCADE, related_name="reading_rewards")
     telegram_bot_id = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
     channel = models.ForeignKey(TelegramGroup, on_delete=models.PROTECT, related_name="reading_rewards")
     sharer = models.ForeignKey(TelegramUser, on_delete=models.CASCADE, related_name="reading_rewards")
     clicker = models.ForeignKey(
-        TelegramUser, on_delete=models.PROTECT, related_name="reading_reward_clicks",
+        TelegramUser, null=True, blank=True, on_delete=models.PROTECT, related_name="reading_reward_clicks",
     )
     card = models.OneToOneField(TelegramReadingShareCard, on_delete=models.PROTECT, related_name="reward")
-    target_chat_instance = models.CharField(max_length=256)
+    # 发送回执不含目标会话编号，保留空值。卡片的一对一关系保证同一回执只发奖一次。
+    target_chat_instance = models.CharField(max_length=256, null=True, blank=True)
     # 0 保留历史奖励的去重语义。单篇奖励同时核对卡片关联的原文章。
     scope_article_id = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
     article_expires_at = models.DateTimeField(null=True, editable=False)
@@ -534,6 +535,11 @@ class TelegramReadingReward(models.Model):
                 condition=models.Q(scope_article_id=0, article_expires_at__isnull=True)
                 | models.Q(scope_article_id__gt=0, article_expires_at__isnull=False),
                 name="reading_reward_scope_expiry",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(clicker__isnull=False, target_chat_instance__isnull=False)
+                | models.Q(scope_article_id__gt=0, clicker__isnull=True, target_chat_instance__isnull=True),
+                name="reading_reward_evidence",
             ),
         ]
 

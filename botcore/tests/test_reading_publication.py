@@ -120,7 +120,10 @@ class ReadingPublicationTests(TestCase):
         sent = parse_qs(self.http.call_args.kwargs["data"].decode())
         self.assertEqual(sent["text"], [preview])
         self.assertEqual(json.loads(sent["reply_markup"][0]), {
-            "inline_keyboard": [[{"text": "查看文章", "callback_data": f"lr:{self.article.pk}"}]],
+            "inline_keyboard": [[
+                {"text": "分享解锁", "callback_data": f"ls:{self.article.pk}"},
+                {"text": "查看全文", "callback_data": f"lr:{self.article.pk}"},
+            ]],
         })
 
     def test_late_success_cannot_mark_a_newer_draft_published(self):

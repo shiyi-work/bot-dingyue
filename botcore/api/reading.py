@@ -189,6 +189,7 @@ class ReadingRewardSerializer(serializers.ModelSerializer):
     channel_title = serializers.CharField(source="channel.title", read_only=True)
     sharer_telegram_id = TelegramIdField(source="sharer.telegram_id", read_only=True)
     clicker_present = serializers.SerializerMethodField()
+    target_chat_instance = serializers.SerializerMethodField()
 
     class Meta:
         model = TelegramReadingReward
@@ -200,6 +201,10 @@ class ReadingRewardSerializer(serializers.ModelSerializer):
 
     def get_clicker_present(self, obj):
         return bool(obj.clicker_id)
+
+    def get_target_chat_instance(self, obj):
+        # Telegram 的发送回执没有目标会话。保持旧接口的字符串类型。
+        return obj.target_chat_instance or ""
 
 
 class ReadingGrantSerializer(serializers.Serializer):
