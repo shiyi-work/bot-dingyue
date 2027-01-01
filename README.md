@@ -28,7 +28,7 @@
 ## 技术栈
 
 - 后端：Python 3.11+、Django 5.2、Django REST Framework 3.18、django-filter、SQLite（默认）或 MySQL
-- Telegram：Telegram Bot API（自研只读 HTTP transport）、Telethon 1.43+（个人账号登录，独立开关控制）
+- Telegram：Telegram Bot API（机器人轮询和投递）、Telethon 1.43+（个人账号登录和管理员内联发帖，独立开关控制）
 - TRON：TRONGrid HTTP API，只读查询账户余额、Energy/Bandwidth 资源、交易和区块事件；使用 Python 标准库 `urllib`，不执行签名、转账、授权或支付
 - 安全与配置：`cryptography`/Fernet 加密机器人令牌和 Telegram 账号敏感字段，`python-dotenv` 加载本地环境变量
 - Redis：Django 短期缓存和 TRON 扫块、提醒及待发通知的持久存储
@@ -369,7 +369,7 @@ uv run python manage.py import_tron_redis
 | --- | --- | --- |
 | Telegram Bot API | 机器人轮询、私聊任务、群发和 Telegram 链上提醒 | `ENABLE_TELEGRAM_NETWORK` |
 | Telegram 手动登录与会话检查 | 手动发码、登录与会话检查，和账号页共用原开关 | 原账号登录设置，未保存时继承 `ENABLE_TELEGRAM_ACCOUNT_NETWORK` |
-| Telegram 个人账号后台网络 | 个人私聊监听、TRONSentinel 群采集和显式测试网领币命令 | `ENABLE_TELEGRAM_ACCOUNT_NETWORK` |
+| Telegram 个人账号后台网络 | 管理员内联发帖、个人私聊监听、TRONSentinel 群采集和显式测试网领币命令 | `ENABLE_TELEGRAM_ACCOUNT_NETWORK` |
 | TRON 只读网络 | 扫块、到账核验、资源采样、地址查询和待打包预警 | `ENABLE_TRON_NETWORK` |
 | 个人 Bark 推送 | 设备管理、个人通知及秘书模式的 Bark 渠道 | `ENABLE_BARK_NETWORK` |
 | 秘书模式第三方通知 | 接收授权的新私聊并按渠道投递，与普通 Bot 单发分开 | `ENABLE_PRIVATE_NOTICE_NETWORK` |
@@ -503,15 +503,21 @@ HTTP 429 或带有效 `Retry-After` 的 HTTP 403 会暂停当前客户端发起�
 
 要限制一篇新文章，在「模块管理」开启「机器人轮询与投递」和「Telegram 限时阅读」，进入「Telegram 管理 → 限时阅读」，选择机器人和来源频道，点击「新建文章」，手动将阅读权限改为 **分享或付费**。普通读者必须分享这一篇才能解锁它，有效付费订阅者可直接阅读。同频道其他文章保持原规则。Vben 新建默认选择「积分订阅」，通过 [API](docs/backend-api.md#telegram-limited-reading) 新建时也需显式传入 `"tier": "share"`，省略仍按积分文章处理。
 
+**通过 API 使用管理员账号发布内联卡片**
+
+1. 按下方说明开启分享奖励、内联模式和 100% 分享反馈，确认机器人正在轮询。
+2. 在后台[登录有权发帖的频道管理员账号](#telegram-个人账号登录)。操作员需具备阅读管理和 Telegram 账号管理权限。核对「Telegram 账号」模块以及「Telegram Bot API」「Telegram 个人账号后台网络」两项[网络许可](#网络调用与后台任务)。
+3. 保存新建的「分享或付费」文章。核对机器人、频道、标题及公开摘要后，按[发布接口契约](docs/backend-api.md#channel-publication)提交管理员账号编号、Telegram 身份和账号版本。后台使用所选账号在频道发帖，无需手动转发，管理员不会因此解锁文章。
+
+频道和分享卡片只公开标题、摘要和按钮。**请只把受限内容写进正文。** 内联卡片只能首发一次，发布后可以更新正文或停用文章，不能更改阅读权限或重新发布。修改标题或摘要不会更新已发出的卡片。省略整组账号字段时，仍由机器人普通发帖，可重新发布摘要来更新原帖，但不能把该帖改成管理员内联卡片。
+
+编辑时只保存改过的字段。文章版本已变化时，请先复制要保留的修改，再打开最新文章核对。停用的机器人不能发布。若账号、频道或机器人身份发生变化，刷新后重新确认。发布结果不明时先核对频道和后台记录，确认未发出且距上次尝试至少 5 分钟后再试。
+
 **在频道内阅读「分享或付费」文章**
 
-1. 点频道原帖的「分享解锁」，在仅本人可见的提示中点「选择群组或频道」，选定目标后发送本篇卡片。
-2. 机器人收到 Telegram 的[分享成功回执](https://core.telegram.org/bots/api#choseninlineresult)后立即解锁本篇。无需点击分享卡片、进入私聊或发送 `/start`。取消分享、普通转发或未收到回执均不解锁。
+1. 点内联卡片的「分享解锁」，直接选择群组或频道，发出本篇卡片。普通帖还需客户端支持临时消息中的「选择群组或频道」按钮。
+2. 机器人收到 Telegram 的[分享成功回执](https://core.telegram.org/bots/api#choseninlineresult)后立即解锁本篇。无需别人点击、进入私聊或发送 `/start`。取消分享、普通转发或未收到回执均不解锁。
 3. 返回原帖点「查看全文」。已解锁的读者和有效付费订阅者可以直接点此按钮。正文通过[临时消息](https://core.telegram.org/bots/api#ephemeral-messages-and-commands)显示在点击按钮的客户端，仅本人可见。若临时消息未送达或已消失，请在支持此功能的客户端重新点击。
-
-频道和分享卡片只公开标题、摘要和按钮。请勿将受限内容写进标题、摘要或直接发到频道，机器人无法隐藏已公开的内容。升级后重新发布摘要可在原帖上更新按钮。
-
-编辑时只保存改过的字段。首次发布和重新发布前请核对机器人、目标频道、标题和公开摘要。文章版本已变化时，后台会拒绝这次保存或发布。请先复制要保留的修改，再打开最新文章核对。停用的机器人不能发布。若频道编号、类型或关联已变更，请重新核对目标频道。网络结果不明时，先核对频道已有消息，再决定是否重试。
 
 | 文章类型 | 阅读条件 | 有效范围 |
 | --- | --- | --- |

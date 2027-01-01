@@ -1,6 +1,6 @@
 [project]
 name = "bot-dingyue"
-version = "0.3.0"
+version = "0.4.0"
 description = "Django API template for a Telegram bot and TRON address monitoring"
 requires-python = ">=3.11"
 dependencies = [

@@ -97,6 +97,7 @@ class MaintenanceMigrationTests(TransactionTestCase):
         for migration, next_number in (
             ("0074_reading_share_access", "0075"),
             ("0075_reading_direct_share", "0076"),
+            ("0076_reading_inline_publication", "0077"),
         ):
             with self.subTest(migration=migration):
                 with bot_graph_before(next_number):
@@ -107,7 +108,7 @@ class MaintenanceMigrationTests(TransactionTestCase):
                     MigrationExecutor(connection).migrate([("botcore", migration)])
                     self.assertEqual(migration_check("plan"), 0)
                     self.assertEqual(migration_check("rollback-plan"), 0)
-                # 即使尚未发奖，也不能直接切换到缺少已应用迁移的版本。
+                # 即使尚未发布文章或发奖，也不能直接切换到缺少已应用迁移的版本。
                 with bot_graph_before(migration[:4]):
                     before = connection.connection.total_changes
                     self.assertEqual(migration_check("rollback-plan"), 2)
@@ -191,7 +192,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.3.0 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.4.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -260,11 +261,11 @@ class SmokeScenarioTests(SimpleTestCase):
 
     def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
         self.assertEqual(self.browser_round_trip(image="smoke:local"), [
-            ("0.0.0", "0.3.0", "upgrade"),
-            ("0.3.0", "0.3.1", "switch"),
-            ("0.3.0", "0.0.0", "incompatible"),
-            ("0.3.0", "0.3.2", "corrupt"),
-            ("0.3.0", "0.3.3", "migration"),
+            ("0.0.0", "0.4.0", "upgrade"),
+            ("0.4.0", "0.4.1", "switch"),
+            ("0.4.0", "0.0.0", "incompatible"),
+            ("0.4.0", "0.4.2", "corrupt"),
+            ("0.4.0", "0.4.3", "migration"),
         ])
 
     def test_historical_upgrade_and_rollback_matrices(self):

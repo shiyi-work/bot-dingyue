@@ -15,6 +15,7 @@ export interface TelegramReadingArticle {
   created_at: string;
   enabled: boolean;
   id: number;
+  readonly publication_via_inline: boolean;
   published_at: null | string;
   public_id: string;
   public_summary: string;
@@ -22,6 +23,12 @@ export interface TelegramReadingArticle {
   tier: TelegramReadingTier;
   title: string;
   updated_at: string;
+}
+
+export interface TelegramReadingPublisher {
+  expected_publisher_telegram_id: string;
+  expected_publisher_updated_at: string;
+  publisher_account: number;
 }
 
 export interface TelegramReadingArticlePayload {
@@ -157,21 +164,34 @@ export function publishTelegramReadingArticleApi(
   expectedUpdatedAt: string,
   expectedTelegramBotId: string,
   expectedChannelTelegramId: string,
+  publisher?: TelegramReadingPublisher,
 ) {
   return requestBotApi<TelegramReadingArticle>(
     `${articlePath}${id}/publish/`,
     {
       data: {
+        ...(publisher && {
+          publisher_account: publisher.publisher_account,
+          expected_publisher_telegram_id:
+            publisher.expected_publisher_telegram_id,
+          expected_publisher_updated_at:
+            publisher.expected_publisher_updated_at,
+        }),
         expected_channel_telegram_id: expectedChannelTelegramId,
         expected_telegram_bot_id: expectedTelegramBotId,
         expected_updated_at: expectedUpdatedAt,
       },
       method: 'POST',
+      ...(publisher && { timeout: 45_000 }),
     },
     [
       'expected_updated_at',
       'expected_telegram_bot_id',
       'expected_channel_telegram_id',
+      'publisher_account',
+      'expected_publisher_telegram_id',
+      'expected_publisher_updated_at',
+      'non_field_errors',
     ],
   );
 }

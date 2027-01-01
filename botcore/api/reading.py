@@ -12,6 +12,7 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from botcore.api.module_middleware import request_disabled_modules
 from botcore.api.operator_access import backoffice_request_capabilities
 from botcore.api.telegram_ids import TelegramIdField
 from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, TelegramNetworkDisabled, TelegramReplyRejected
@@ -22,12 +23,14 @@ from botcore.models import (
     TelegramBot,
     TelegramBotGroup,
     TelegramGroup,
+    TelegramLoginAccount,
     TelegramReadingArticle,
     TelegramReadingReward,
     TelegramReadingSettings,
     TelegramUser,
 )
 from botcore.reading.grants import GrantConflict, grant_article_access
+from botcore.reading.inline_publisher import InlinePublishError
 from botcore.reading.services import (
     MAX_CARD_HOURS,
     PublicationConflict,
@@ -64,11 +67,12 @@ class ReadingArticleConflict(APIException):
     default_detail = "文章已变更，请刷新后重新核对。"
 
 
+_VERSION_FORMATS = ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z")
+
+
 class ReadingArticleVersionSerializer(serializers.Serializer):
     # 独立校验，PATCH 的 partial=True 不能豁免版本字段。
-    expected_updated_at = serializers.DateTimeField(
-        input_formats=("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"),
-    )
+    expected_updated_at = serializers.DateTimeField(input_formats=_VERSION_FORMATS)
 
     def validate_expected_updated_at(self, value):
         if value != self.instance.updated_at:
@@ -91,6 +95,41 @@ class ReadingPublicationSerializer(ReadingArticleVersionSerializer):
         return value
 
 
+class ReadingPublisherSerializer(serializers.Serializer):
+    publisher_account = serializers.IntegerField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
+    expected_publisher_telegram_id = TelegramIdField(min_value=1, max_value=MAX_TELEGRAM_IDENTIFIER)
+    expected_publisher_updated_at = serializers.DateTimeField(input_formats=_VERSION_FORMATS)
+
+
+def _selected_publisher(request, article: TelegramReadingArticle) -> TelegramLoginAccount | None:
+    if article.publication_via_inline:
+        raise ReadingArticleConflict("已发布的内联卡片不能重复发布。")
+    selection = ReadingPublisherSerializer(data=request.data)
+    # 只有完全省略账号确认字段时才走原有 Bot API。缺项或空值均不能改变发送方式。
+    if not selection.fields.keys() & request.data.keys():
+        return None
+    if "accounts.manage" not in backoffice_request_capabilities(request._request):
+        raise PermissionDenied("使用频道管理员发布需要 Telegram 账号管理权限。")
+    if "accounts" in request_disabled_modules(request._request):
+        raise PermissionDenied("Telegram 账号模块已关闭。")
+    selection.is_valid(raise_exception=True)
+    if (
+        article.tier != TelegramReadingArticle.Tier.SHARE
+        or article.channel_message_id is not None or article.published_at is not None
+    ):
+        raise ReadingArticleConflict("仅未发布的「分享或付费」文章可以使用频道管理员发布。")
+    data = selection.validated_data
+    account = TelegramLoginAccount.objects.filter(pk=data["publisher_account"]).first()
+    if (
+        not account or account.status != TelegramLoginAccount.Status.LOGGED_IN
+        or account.telegram_id != data["expected_publisher_telegram_id"]
+        or account.updated_at != data["expected_publisher_updated_at"]
+        or not account.session_string_plain.strip()
+    ):
+        raise ReadingArticleConflict("发布账号已变更或会话不可用，请刷新后重新核对。")
+    return account
+
+
 class ReadingArticleSerializer(serializers.ModelSerializer):
     bot_name = serializers.CharField(source="bot.name", read_only=True)
     public_summary = serializers.SerializerMethodField()
@@ -102,9 +141,11 @@ class ReadingArticleSerializer(serializers.ModelSerializer):
         fields = [
             "id", "public_id", "bot", "bot_name", "channel", "channel_title", "channel_telegram_id",
             "channel_message_id", "title", "summary", "public_summary", "body", "tier", "enabled", "published_at",
-            "created_at", "updated_at",
+            "publication_via_inline", "created_at", "updated_at",
         ]
-        read_only_fields = ["public_id", "channel_message_id", "published_at", "created_at", "updated_at"]
+        read_only_fields = [
+            "public_id", "channel_message_id", "published_at", "publication_via_inline", "created_at", "updated_at",
+        ]
 
     def get_public_summary(self, obj):
         return public_summary(obj)
@@ -112,6 +153,11 @@ class ReadingArticleSerializer(serializers.ModelSerializer):
     def validate_channel(self, value):
         if value.group_type != TelegramGroup.GroupType.CHANNEL:
             raise serializers.ValidationError("只能选择频道作为文章来源。")
+        return value
+
+    def validate_tier(self, value):
+        if self.instance and self.instance.publication_via_inline and value != self.instance.tier:
+            raise serializers.ValidationError("已发布的内联卡片不能更改阅读权限。")
         return value
 
     def validate(self, attrs):
@@ -264,8 +310,9 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
     def publish(self, request, pk=None):
         article = self.get_object()
         ReadingPublicationSerializer(article, data=request.data).is_valid(raise_exception=True)
+        publisher = _selected_publisher(request, article)
         try:
-            article = publish_article(article)
+            article = publish_article(article, publisher=publisher) if publisher else publish_article(article)
         except PublicationConflict as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except PublicationUnknown:
@@ -277,6 +324,8 @@ class TelegramReadingArticleViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         except TelegramReplyRejected as exc:
             return Response({"detail": f"Telegram 拒绝发布，状态码 {exc.status_code}。"}, status=status.HTTP_502_BAD_GATEWAY)
+        except InlinePublishError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         except (OSError, RuntimeError, ValueError) as exc:
             return Response({"detail": f"发布失败：{type(exc).__name__}。"}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(self.get_serializer(article).data)

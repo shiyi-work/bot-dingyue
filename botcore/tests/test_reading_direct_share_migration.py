@@ -96,3 +96,29 @@ class ReadingDirectShareMigrationTests(TransactionTestCase):
             self.assertNotRegex(query["sql"], r"(?i)^\s*(ALTER|DROP|CREATE|RENAME)\b")
         self.assertEqual(MigrationExecutor(connection).migration_plan(self.current), [])
         self.assertTrue(rewards.filter(pk=reward.pk, clicker_id=None, target_chat_instance=None).exists())
+
+
+class ReadingInlineMigrationTests(TransactionTestCase):
+    def test_existing_post_survives_round_trip_and_inline_post_blocks_downgrade(self):
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        self.addCleanup(lambda: MigrationExecutor(connection).migrate(latest))
+        previous = [("botcore", "0075_reading_direct_share")]
+        current = [("botcore", "0076_reading_inline_publication")]
+        old = executor.migrate(previous).apps
+        bot = old.get_model("botcore", "TelegramBot").objects.create(name="阅读", telegram_id=7001)
+        channel = old.get_model("botcore", "TelegramGroup").objects.create(telegram_id=-100123, group_type="channel")
+        article = old.get_model("botcore", "TelegramReadingArticle").objects.create(
+            bot=bot, channel=channel, tier="share", channel_message_id=5,
+        )
+        for target in (current, previous, current):
+            apps = MigrationExecutor(connection).migrate(target).apps
+            articles = apps.get_model("botcore", "TelegramReadingArticle").objects
+            post = articles.get(pk=article.pk)
+            self.assertEqual(post.channel_message_id, 5)
+            if target == current:
+                self.assertFalse(post.publication_via_inline)
+        articles.filter(pk=article.pk).update(publication_via_inline=True, enabled=False)
+        with self.assertRaisesMessage(IrreversibleError, "已有管理员内联发布记录"):
+            MigrationExecutor(connection).migrate(previous)
+        self.assertTrue(articles.get(pk=article.pk).publication_via_inline)

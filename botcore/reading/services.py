@@ -21,6 +21,7 @@ from botcore.db_retry import retry_sqlite_write
 from botcore.models import (
     TelegramBot,
     TelegramGroup,
+    TelegramLoginAccount,
     TelegramReadingAccess,
     TelegramReadingArticle,
     TelegramReadingReward,
@@ -28,6 +29,8 @@ from botcore.models import (
     TelegramReadingShareCard,
     TelegramUser,
 )
+from botcore.modules import module_revision
+from botcore.network import network_snapshot
 from botcore.reading.callbacks import ReadingCallback
 from botcore.reading.entitlements import has_article_reward, has_reading_access
 from botcore.reading.points import reading_day
@@ -133,6 +136,39 @@ def public_summary(article: TelegramReadingArticle, suffix: str = "") -> str:
     return text + suffix
 
 
+def _inline_result(article: TelegramReadingArticle, result_id: str) -> dict[str, Any]:
+    return {
+        "type": "article", "id": result_id, "title": article.title, "description": "限时阅读文章",
+        "input_message_content": {
+            "message_text": public_summary(article), "link_preview_options": {"is_disabled": True},
+        },
+        "reply_markup": article_reply_markup(article),
+    }
+
+
+def _publication_query(article: TelegramReadingArticle, publisher_id: int, started: datetime) -> str:
+    # 发布和读者分享使用不同的结果编号。发布资格只对指定账号和这一次尚未完成的发布生效。
+    binding = f"{article.pk}:{article.bot.telegram_id}:{article.channel.telegram_id}:{publisher_id}"
+    value = f"{binding}:{article.updated_at.isoformat()}:{started.isoformat()}"
+    signature = salted_hmac("reading.inline.publish", value, algorithm="sha256").hexdigest()[:32]
+    return f"publish:{_article_key(article)}:{signature}"
+
+
+def _publication_results(bot: TelegramBot, query: str, sender_id: int, chat_type: str) -> list[dict[str, Any]]:
+    match = re.fullmatch(r"publish:([1-9][0-9]{0,18}):[0-9a-f]{32}", query)
+    if not match or chat_type != "channel" or not is_valid_update_id(int(match.group(1))):
+        return []
+    article = _article(int(match.group(1)), bot)
+    if (
+        article is None or article.bot.telegram_id != bot.telegram_id or not publication_busy(article)
+        or article.tier != TelegramReadingArticle.Tier.SHARE or article.channel_message_id is not None
+        or article.published_at is not None or article.publication_via_inline
+        or not constant_time_compare(query, _publication_query(article, sender_id, article.publication_started_at))
+    ):
+        return []
+    return [_inline_result(article, query)]
+
+
 def inline_results(bot: TelegramBot, query: str, chat_type: str = "") -> list[dict[str, Any]]:
     """返回只含摘要的内联结果，正文永远留在后台。"""
     value = query.strip()
@@ -146,17 +182,10 @@ def inline_results(bot: TelegramBot, query: str, chat_type: str = "") -> list[di
         else:
             articles = articles.filter(title__icontains=value)
     target_type = chat_type if chat_type in SHARE_CHAT_TYPES else "unknown"
-    result = []
-    for article in articles[:20]:
-        result.append({
-            "type": "article",
-            "id": f"{INLINE_RESULT_PREFIX}{_article_key(article)}:{target_type}",
-            "title": article.title,
-            "description": "限时阅读文章",
-            "input_message_content": {"message_text": public_summary(article)},
-            "reply_markup": article_reply_markup(article),
-        })
-    return result
+    return [
+        _inline_result(article, f"{INLINE_RESULT_PREFIX}{_article_key(article)}:{target_type}")
+        for article in articles[:20]
+    ]
 
 
 def record_inline_query(update: dict[str, Any], bot: TelegramBot) -> tuple[int | None, list[dict[str, Any]]]:
@@ -175,6 +204,8 @@ def record_inline_query(update: dict[str, Any], bot: TelegramBot) -> tuple[int |
     user = _telegram_user(sender)
     if chat_type not in SHARE_CHAT_TYPES:
         return user.telegram_id, []
+    if query_text.strip().startswith("publish:"):
+        return user.telegram_id, _publication_results(bot, query_text, user.telegram_id, chat_type)
     return user.telegram_id, inline_results(bot, query_text, chat_type)
 
 
@@ -599,9 +630,36 @@ def _publication_permitted(article: TelegramReadingArticle, token: str, started:
     return True
 
 
-def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
-    """通过 Bot API 只发布摘要和按钮，全文不写入频道。"""
+def _publisher_state(account: TelegramLoginAccount) -> tuple:
+    try:
+        networks = network_snapshot()
+        modules = module_revision("reading", "accounts")
+        switches = networks["telegram"], networks["telegram_account"]
+        if modules is None or not all(enabled for enabled, _ in switches):
+            raise TelegramNetworkDisabled("请检查阅读、账号模块及两项 Telegram 网络许可。")
+        current_session = TelegramLoginAccount.objects.filter(
+            pk=account.pk, status=TelegramLoginAccount.Status.LOGGED_IN, telegram_id=account.telegram_id,
+            updated_at=account.updated_at,
+        ).values_list("session_string", flat=True).first()
+    except DatabaseError:
+        raise TelegramNetworkDisabled("暂时无法核对管理员账号，已暂停发布。") from None
+    if not is_valid_update_id(account.telegram_id) or not current_session or current_session != account.session_string:
+        raise PublicationConflict("发布账号已变更或已退出，请刷新后重新核对。")
+    return modules, switches
+
+
+def publish_article(
+    article: TelegramReadingArticle, *, publisher: TelegramLoginAccount | None = None,
+) -> TelegramReadingArticle:
+    """普通帖由机器人发布或更新，管理员会话仅用于分享文章首次内联发布。两者只发送公开摘要。"""
+    from botcore.reading.inline_publisher import InlinePublishError, send_inline_article
+
     bot = article.bot
+    if article.publication_via_inline or (publisher is not None and (
+        article.tier != TelegramReadingArticle.Tier.SHARE or article.channel_message_id is not None
+        or article.published_at is not None
+    )):
+        raise PublicationConflict("仅未发布的分享文章支持管理员内联发布，已发布的内联卡片不能重发。")
     if not bot.enabled:
         raise PublicationConflict("机器人已停用，请刷新后重新核对。")
     token = bot.resolve_token()
@@ -611,6 +669,7 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
         raise PublicationConflict("机器人身份与令牌不一致，请核对机器人配置。")
 
     _publication_permitted(article, token)
+    publisher_state = _publisher_state(publisher) if publisher is not None else None
     transport = TelegramBotAPITransport(token)
     text = public_summary(article)
     markup = article_reply_markup(article, channel_post=True)
@@ -621,11 +680,22 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
     transport.polling_permitted = lambda: _publication_permitted(article, token, started)
     message_id = article.channel_message_id
     try:
-        if message_id:
+        if publisher is not None:
+            def check_permitted() -> None:
+                _publication_permitted(article, token, started)
+                if _publisher_state(publisher) != publisher_state:
+                    raise TelegramNetworkDisabled("模块或网络许可已变更，请重新核对后发布。")
+
+            message_id = send_inline_article(
+                article, publisher, query=_publication_query(article, publisher.telegram_id, started),
+                check_permitted=check_permitted,
+            )
+        elif message_id:
             transport.edit_message_text(article.channel.telegram_id, message_id, text, markup)
         else:
             message_id = transport.send_message_with_id(article.channel.telegram_id, text, markup)
-    except (PublicationConflict, TelegramCredentialsRejected, TelegramNetworkDisabled, TelegramReplyRejected):
+    except (PublicationConflict, InlinePublishError, TelegramCredentialsRejected, TelegramNetworkDisabled,
+            TelegramReplyRejected):
         _finish_publication(article, started)
         raise
     except (OSError, RuntimeError, ValueError) as exc:
@@ -636,11 +706,13 @@ def publish_article(article: TelegramReadingArticle) -> TelegramReadingArticle:
     try:
         if not _finish_publication(
             article, started, channel_message_id=message_id, published_at=now, updated_at=version,
+            publication_via_inline=publisher is not None,
         ):
             raise PublicationUnknown
     except DatabaseError as exc:
         raise PublicationUnknown from exc
     article.channel_message_id = message_id
+    article.publication_via_inline = publisher is not None
     article.updated_at = version
     article.published_at = now
     article.publication_started_at = None
