@@ -94,20 +94,25 @@ class MaintenanceMigrationTests(TransactionTestCase):
     def test_single_article_reading_requires_maintenance_and_blocks_legacy_rollback(self):
         self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
         migrate_bot_schema(self, "0073_reading_identity_and_grant_receipts")
-        with bot_graph_before("0075"):
-            before = connection.connection.total_changes
-            self.assertEqual(migration_check("plan"), 3)
-            self.assertEqual(migration_check("online"), 3)
-            self.assertEqual(connection.connection.total_changes, before)
-            MigrationExecutor(connection).migrate([("botcore", "0074_reading_share_access")])
-            self.assertEqual(migration_check("plan"), 0)
-            self.assertEqual(migration_check("rollback-plan"), 0)
-        # 即使未使用新阅读条件，托管回退也不能切换到缺少 0074 的版本。
-        with bot_graph_before("0074"):
-            before = connection.connection.total_changes
-            self.assertEqual(migration_check("rollback-plan"), 2)
-            self.assertEqual(migration_check("rollback"), 2)
-            self.assertEqual(connection.connection.total_changes, before)
+        for migration, next_number in (
+            ("0074_reading_share_access", "0075"),
+            ("0075_reading_direct_share", "0076"),
+        ):
+            with self.subTest(migration=migration):
+                with bot_graph_before(next_number):
+                    before = connection.connection.total_changes
+                    self.assertEqual(migration_check("plan"), 3)
+                    self.assertEqual(migration_check("online"), 3)
+                    self.assertEqual(connection.connection.total_changes, before)
+                    MigrationExecutor(connection).migrate([("botcore", migration)])
+                    self.assertEqual(migration_check("plan"), 0)
+                    self.assertEqual(migration_check("rollback-plan"), 0)
+                # 即使尚未发奖，也不能直接切换到缺少已应用迁移的版本。
+                with bot_graph_before(migration[:4]):
+                    before = connection.connection.total_changes
+                    self.assertEqual(migration_check("rollback-plan"), 2)
+                    self.assertEqual(migration_check("rollback"), 2)
+                    self.assertEqual(connection.connection.total_changes, before)
 
     def test_subscription_platform_requires_maintenance_and_prevents_online_rollback(self):
         self.enterContext(patch.dict(os.environ, SQLITE_NAME=str(connection.settings_dict["NAME"])))
@@ -186,7 +191,7 @@ class SmokeScenarioTests(SimpleTestCase):
                 "a" * 40, '[project]\nversion = "1.3.0"',
             ]),
             patch.object(docker_smoke, "candidate_release") as synthetic,
-            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.2.1 不一致"),
+            self.assertRaisesMessage(RuntimeError, "与冒烟候选 0.3.0 不一致"),
         ):
             docker_smoke.smoke_candidate(Path("tmp"), Path("fixture"), Path("dist"), {})
         synthetic.assert_not_called()
@@ -255,11 +260,11 @@ class SmokeScenarioTests(SimpleTestCase):
 
     def test_candidate_browser_round_trip_stays_on_the_new_schema(self):
         self.assertEqual(self.browser_round_trip(image="smoke:local"), [
-            ("0.0.0", "0.2.1", "upgrade"),
-            ("0.2.1", "0.2.2", "switch"),
-            ("0.2.1", "0.0.0", "incompatible"),
-            ("0.2.1", "0.2.3", "corrupt"),
-            ("0.2.1", "0.2.4", "migration"),
+            ("0.0.0", "0.3.0", "upgrade"),
+            ("0.3.0", "0.3.1", "switch"),
+            ("0.3.0", "0.0.0", "incompatible"),
+            ("0.3.0", "0.3.2", "corrupt"),
+            ("0.3.0", "0.3.3", "migration"),
         ])
 
     def test_historical_upgrade_and_rollback_matrices(self):

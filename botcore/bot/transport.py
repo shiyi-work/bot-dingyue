@@ -86,6 +86,10 @@ class TelegramTransport(Protocol):
         entities: list[dict[str, Any]] | None = None,
     ) -> None: ...
 
+    def send_ephemeral_message(
+        self, *, callback_query_id: str, text: str, reply_markup: dict[str, Any] | None = None,
+    ) -> None: ...
+
     def edit_message_text(
         self,
         chat_id: int,
@@ -100,7 +104,7 @@ class TelegramTransport(Protocol):
 
     def is_channel_member(self, channel_id: int, user_id: int) -> bool: ...
 
-    def answer_callback_query(self, callback_query_id: str) -> None: ...
+    def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None: ...
 
     def answer_inline_query(
         self, inline_query_id: str, results: list[dict[str, Any]], *, cache_time: int = 0,
@@ -148,6 +152,9 @@ class TelegramBotAPITransport:
         outbound_message = method in {"sendMessage", "copyMessage", "editMessageText"}
         if outbound_message:
             timeout = self.send_timeout
+            if "ephemeral_message_parameters" in payload:
+                # 15 秒投递窗口内还需确认按钮回调，避免一次长等待阻塞后续更新。
+                timeout = min(timeout, 8)
         report_rate_limit = outbound_message or method in {"getMe", "getChatMember"}
         # 已建立的传输对象也须遵守刚保存的开关。关网发生在请求前，可安全保留待发状态。
         if not network_enabled("telegram"):
@@ -197,6 +204,21 @@ class TelegramBotAPITransport:
         entities: list[dict[str, Any]] | None = None,
     ) -> None:
         self._request_message("sendMessage", self._text_payload(chat_id, text, reply_markup, entities))
+
+    def send_ephemeral_message(
+        self, *, callback_query_id: str, text: str, reply_markup: dict[str, Any] | None = None,
+    ) -> None:
+        """仅向点按钮的客户端发送临时回复，拒绝或超时均不改发普通消息。"""
+        if not isinstance(callback_query_id, str) or not callback_query_id.strip():
+            raise ValueError("临时回复需要按钮回调编号。")
+        # 省略会话和收件人，即使服务端不支持临时消息，也没有可投递正文的普通目标。
+        payload = {
+            "text": text,
+            "ephemeral_message_parameters": json.dumps({"callback_query_id": callback_query_id}),
+        }
+        if reply_markup:
+            payload["reply_markup"] = json.dumps(reply_markup)
+        self._request_message("sendMessage", payload)
 
     def edit_message_text(
         self,
@@ -300,9 +322,12 @@ class TelegramBotAPITransport:
             return False
         raise ValueError("无法确认频道成员状态。")
 
-    def answer_callback_query(self, callback_query_id: str) -> None:
+    def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None:
         """确认按钮点击，让 Telegram 客户端结束等待动画。"""
-        self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
+        payload = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        self._request("answerCallbackQuery", payload)
 
     def answer_inline_query(
         self, inline_query_id: str, results: list[dict[str, Any]], *, cache_time: int = 0,
