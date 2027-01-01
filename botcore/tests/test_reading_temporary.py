@@ -29,7 +29,7 @@ class PrivateReadingTests(PointsFixture, TestCase):
         self.transport = Mock(spec=TelegramTransport, telegram_bot_id=self.bot.telegram_id)
         self.transport.is_channel_member.return_value = True
         self.transport.send_ephemeral_placeholder.return_value = 72
-        self.transport.send_ephemeral_message.return_value = EphemeralReceipt(-1007007, 101, 71)
+        self.transport.send_ephemeral_message.return_value = EphemeralReceipt(-1003937063115, 101, 71)
         self.edit = self.transport.edit_ephemeral_text
 
     def update(self, **event):
@@ -60,7 +60,7 @@ class PrivateReadingTests(PointsFixture, TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             self.share()
             self.edit.assert_not_called()
-        self.edit.assert_called_once_with(-1007007, 101, 71, "标题\n\n只发给本人")
+        self.edit.assert_called_once_with(-1003937063115, 101, 71, "标题\n\n只发给本人")
         self.transport.send_ephemeral_placeholder.assert_not_called()
         with self.captureOnCommitCallbacks(execute=True):
             self.share()
@@ -85,11 +85,34 @@ class PrivateReadingTests(PointsFixture, TestCase):
 
     def test_older_preview_wrong_recipient_and_forwarded_card_cannot_supply_receipt(self):
         self.tap(kind="lr")
-        self.transport.send_ephemeral_message.return_value = EphemeralReceipt(-1007007, 202, 90)
+        self.transport.send_ephemeral_message.return_value = EphemeralReceipt(self.channel.telegram_id, 202, 90)
         self.tap()
         with self.captureOnCommitCallbacks(execute=True):
             self.share()
         self.edit.assert_called_once_with(self.channel.telegram_id, 101, 72, "标题\n\n只发给本人")
+
+    def test_unrelated_channel_receipt_for_same_reader_cannot_be_edited(self):
+        self.transport.send_ephemeral_message.return_value = EphemeralReceipt(-1007007, 101, 94)
+        self.tap()
+        self.transport.send_ephemeral_placeholder.side_effect = TelegramReplyRejected(400)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.share()
+        self.edit.assert_not_called()
+        self.assertIn(self.article.body, self.tap()["text"])
+
+    def test_ordinary_post_requires_exact_channel_not_inline_callback_alias(self):
+        for user, chat_id in ((101, -1003937063115), (202, self.channel.telegram_id)):
+            self.transport.send_ephemeral_message.return_value = EphemeralReceipt(chat_id, user, 95)
+            self.update(callback_query={
+                "id": str(next(self.ids)), "data": f"lr:{self.article.pk}", "from": {"id": user},
+                "chat_instance": "channel", "message": {
+                    "message_id": 6, "chat": {"id": self.channel.telegram_id, "type": "channel"},
+                },
+            })
+            self.transport.send_ephemeral_placeholder.side_effect = TelegramReplyRejected(400)
+            with self.captureOnCommitCallbacks(execute=True):
+                self.share(user, str(user))
+        self.edit.assert_called_once_with(self.channel.telegram_id, 202, 95, "标题\n\n只发给本人")
 
     def test_expired_preview_cannot_be_reused(self):
         with patch("time.time", return_value=100):

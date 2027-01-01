@@ -18,6 +18,9 @@ from botcore.reading.services import _article_parts, _current_article
 logger = logging.getLogger(__name__)
 # 仅用于改善当前客户端的显示。进程重启、淘汰、过期均不影响数据库中的阅读权。
 _previews = LocMemCache("reading-private-previews", {"TIMEOUT": 180, "OPTIONS": {"MAX_ENTRIES": 1024}})
+# Telegram 对内联回调隐藏真实频道。仅识别 TDLib 正式环境的两个专用临时消息会话。
+# https://github.com/tdlib/td/blob/master/td/telegram/MessagesManager.cpp#L21871-L21881
+_TELEGRAM_EPHEMERAL_CHATS = frozenset({-1003937063115, -1004412713723})
 
 
 def _key(bot_id: int, telegram_bot_id: int, reader: int, article: int, version: str, channel: int) -> str:
@@ -27,9 +30,15 @@ def _key(bot_id: int, telegram_bot_id: int, reader: int, article: int, version: 
 def remember_preview(bot_id: int, telegram_bot_id: int, reply: dict, receipt: EphemeralReceipt | None) -> None:
     # 内联回调可能使用 Telegram 返回的临时会话编号。只把原样返回的回执用于同一读者的专用编辑接口。
     preview = reply.get("unlock_preview")
-    if not preview or not isinstance(receipt, EphemeralReceipt) or receipt.receiver_user_id != reply["chat_id"]:
+    if (
+        not preview or len(preview) != 4 or not isinstance(receipt, EphemeralReceipt)
+        or receipt.receiver_user_id != reply["chat_id"]
+    ):
         return
-    _previews.set(_key(bot_id, telegram_bot_id, receipt.receiver_user_id, *preview), receipt)
+    article, version, channel, inline = preview
+    if receipt.chat_id != channel and not (inline is True and receipt.chat_id in _TELEGRAM_EPHEMERAL_CHATS):
+        return
+    _previews.set(_key(bot_id, telegram_bot_id, receipt.receiver_user_id, article, version, channel), receipt)
 
 
 @dataclass(frozen=True)
@@ -77,7 +86,9 @@ class _Delivery:
             if index >= len(parts):
                 return
             if index == 0 and preview is not None:
-                if preview.receiver_user_id != self.reader:
+                if preview.receiver_user_id != self.reader or (
+                    preview.chat_id != self.channel and preview.chat_id not in _TELEGRAM_EPHEMERAL_CHATS
+                ):
                     return
                 chat_id, ephemeral_id = preview.chat_id, preview.ephemeral_message_id
             else:

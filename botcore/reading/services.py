@@ -533,10 +533,12 @@ def _single_article_reply(
     reply = {"text": public_summary(article, f"\n\n{hint}"), "reply_markup": markup}
     # 普通帖能直接验证频道。内联回调没有 chat，仅对管理员发布专用的原帖按钮记住临时摘要。
     original = (
-        callback.inline_original and article.publication_via_inline and callback.inline_message_id
+        callback.inline_original and not callback.chat and article.publication_via_inline and callback.inline_message_id
     ) or (callback.chat and callback.chat.get("id") == article.channel.telegram_id)
     if original and article.channel_message_id and article.published_at and settings.rewards_enabled:
-        reply["unlock_preview"] = [article.pk, article.updated_at.isoformat(), article.channel.telegram_id]
+        reply["unlock_preview"] = [
+            article.pk, article.updated_at.isoformat(), article.channel.telegram_id, callback.inline_original,
+        ]
     return reply
 
 
@@ -548,7 +550,7 @@ def reading_callback_replies(
     if article is None or (
         (callback.share or callback.page) and article.tier != TelegramReadingArticle.Tier.SHARE
     ) or (
-        callback.inline_original and (not article.publication_via_inline or not callback.inline_message_id)
+        callback.inline_original and (not article.publication_via_inline or not callback.inline_message_id or callback.chat)
     ):
         return [{
             "chat_id": callback.sender_id, "text": "这篇文章已下线或已变更。", "reply_markup": None,
