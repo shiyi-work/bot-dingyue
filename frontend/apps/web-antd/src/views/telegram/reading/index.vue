@@ -7,12 +7,13 @@ import type { TelegramGroup } from '#/api/telegram-directory';
 import type {
   TelegramReadingArticle,
   TelegramReadingArticlePayload,
+  TelegramReadingPublisher,
   TelegramReadingReward,
   TelegramReadingSettings,
   TelegramReadingTier,
 } from '#/api/telegram-reading';
 
-import { computed, h, reactive, shallowRef, watch } from 'vue';
+import { computed, reactive, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import {
@@ -59,6 +60,7 @@ import { useLatestList } from '../use-latest-list';
 import { useGrantPending } from './grant-pending';
 import PaidProductField from './paid-product-field.vue';
 import PointsLedger from './points-ledger.vue';
+import PublishDialog from './publish-dialog.vue';
 
 const auth = useAuthStore();
 const route = useRoute();
@@ -69,6 +71,12 @@ const allowed = computed(
 );
 const canManage = computed(
   () => auth.can('reading.manage') && auth.moduleEnabled('reading'),
+);
+const canUseAccounts = computed(
+  () =>
+    canManage.value &&
+    auth.can('accounts.manage') &&
+    auth.moduleEnabled('accounts'),
 );
 const canBindProduct = computed(
   () =>
@@ -206,6 +214,12 @@ const editorDraft = reactive<TelegramReadingArticlePayload>({
   summary: '',
   tier: 'points',
   title: '',
+});
+
+const publishArticle = shallowRef<TelegramReadingArticle>();
+const publishing = shallowRef(false);
+watch([canManage, canUseAccounts], () => {
+  publishArticle.value = undefined;
 });
 
 const grantOpen = shallowRef(false);
@@ -466,63 +480,71 @@ async function saveArticle() {
 }
 
 function confirmPublish(article: TelegramReadingArticle) {
-  const current = request;
-  const { id, updated_at: version } = article;
-  const identity = telegramBotIdentity.value;
-  const channel = String(article.channel_telegram_id);
-  if (!/^[1-9]\d*$/u.test(identity)) {
+  if (
+    publishArticle.value ||
+    publishing.value ||
+    !canManage.value ||
+    article.bot !== botId.value ||
+    article.publication_via_inline
+  )
+    return;
+  if (!/^[1-9]\d*$/u.test(telegramBotIdentity.value)) {
     message.warning('请先同步机器人的 Telegram 身份，再发布摘要。');
     return;
   }
-  Modal.confirm({
-    title: article.published_at ? '重新发布文章摘要？' : '发布文章摘要？',
-    content: h('div', [
-      h(
-        'p',
-        `${article.bot_name} · ${identity} → ${article.channel_title} · ${channel}`,
-      ),
-      h('p', `阅读权限 · ${tiers[article.tier ?? 'points']?.name ?? '未知'}`),
-      article.tier === 'share' ? h('p', shareNotice.value) : null,
-      h(
-        'div',
-        {
-          class:
-            'mb-3 max-h-[40vh] overflow-auto whitespace-pre-wrap break-words',
-        },
-        article.public_summary,
-      ),
-      h(
-        'p',
-        article.tier === 'share'
-          ? '频道只公开标题、摘要及「分享解锁」和「查看全文」两个按钮。读者回到频道点「查看全文」，正文仅本人临时可见。'
-          : '频道只会收到标题、摘要和「查看文章」按钮。读者可在机器人私聊中点「分享文章」。',
-      ),
-      h('p', '若网络结果不明确，请先核对频道。'),
-    ]),
-    okText: '发布',
-    cancelText: '取消',
-    async onOk() {
-      if (
-        current !== request ||
-        !canManage.value ||
-        article.bot !== botId.value
-      )
-        return;
-      try {
-        await publishTelegramReadingArticleApi(id, version, identity, channel);
-        if (current !== request) return;
-        message.success('文章摘要已发布。');
-        await articles.load();
-      } catch (error) {
-        if (current !== request) return;
-        message.error(
-          formatError(error, '发布失败，请核对机器人令牌和频道权限。'),
-        );
-        if (error instanceof BotApiError && error.status === 409)
-          await articles.load();
-      }
-    },
-  });
+  publishArticle.value = article;
+}
+
+async function publish(publisher?: TelegramReadingPublisher) {
+  const article = publishArticle.value;
+  if (
+    !article ||
+    publishing.value ||
+    !canManage.value ||
+    article.bot !== botId.value ||
+    article.publication_via_inline ||
+    (publisher &&
+      (!canUseAccounts.value ||
+        article.publication_via_inline !== false ||
+        article.tier !== 'share' ||
+        article.channel_message_id !== null ||
+        article.published_at !== null))
+  )
+    return;
+  const current = request;
+  publishing.value = true;
+  try {
+    const published = await publishTelegramReadingArticleApi(
+      article.id,
+      article.updated_at,
+      telegramBotIdentity.value,
+      String(article.channel_telegram_id),
+      publisher,
+    );
+    if (current !== request) return;
+    if (
+      published?.id !== article.id ||
+      published.bot !== article.bot ||
+      published.channel !== article.channel ||
+      (publisher &&
+        (!published.publication_via_inline || !published.channel_message_id))
+    )
+      message.warning('未能确认发布结果，请先核对频道，避免重复发布。');
+    else message.success(publisher ? '内联卡片已发布。' : '文章摘要已发布。');
+    await articles.load();
+  } catch (error) {
+    if (current !== request) return;
+    message.error(
+      formatError(error, '未能确认发布结果，请先核对频道，避免重复发布。'),
+    );
+    if (publisher || (error instanceof BotApiError && error.status === 409))
+      await articles.load();
+  } finally {
+    if (current === request) {
+      publishing.value = false;
+      publishArticle.value = undefined;
+    }
+  }
 }
 
 function confirmDelete(article: TelegramReadingArticle) {
@@ -692,6 +714,8 @@ async function restore() {
   settings.value = undefined;
   editorOpen.value = false;
   editorSaving.value = false;
+  publishArticle.value = undefined;
+  publishing.value = false;
   grantOpen.value = false;
   grantSaving.value = false;
   grantArticle.value = undefined;
@@ -723,7 +747,7 @@ watch(
 <template>
   <ManagementPage
     title="Telegram 限时阅读"
-    description="频道只公开标题、摘要和按钮。「分享或付费」文章可在频道内阅读，正文仅本人临时可见。其他类型的全文由机器人私聊发送。"
+    description="频道只公开标题、摘要和按钮。解锁「分享或付费」文章后，可在支持的 Telegram 客户端点原帖的「查看全文」，正文仅本人临时可见。其他类型的全文由机器人私聊发送。"
   >
     <Alert
       v-if="!allowed"
@@ -848,6 +872,9 @@ watch(
                     </Tag>
                   </template>
                   <template v-else-if="column.key === 'published_at'">
+                    <Tag v-if="record.publication_via_inline" color="blue">
+                      内联卡片
+                    </Tag>
                     {{ formatDate(record.published_at) }}
                   </template>
                   <template v-else-if="column.key === 'updated_at'">
@@ -865,7 +892,11 @@ watch(
                     <Button
                       size="small"
                       type="link"
-                      :disabled="!canManage"
+                      :disabled="
+                        !canManage ||
+                        publishing ||
+                        record.publication_via_inline
+                      "
                       @click="confirmPublish(articleRecord(record))"
                     >
                       发布摘要
@@ -959,8 +990,13 @@ watch(
                     100%。
                   </p>
                   <p class="form-help">
-                    「分享或付费」文章的读者在频道点「分享解锁」，将本篇卡片发到群组或频道。Telegram
-                    确认发送后，分享者即可回到频道点「查看全文」，无需点击分享卡片。取消分享、普通转发或未收到发送回执均不解锁。
+                    「分享或付费」文章使用管理员内联卡片首发后，读者可在频道点「分享解锁」，将本篇卡片发到群组或频道。Telegram
+                    确认发送后即解锁本篇，无需他人点击，也无需私聊机器人。取消分享、普通转发或未收到发送回执均不解锁。
+                  </p>
+                  <p class="form-help">
+                    直接分享后，回到原帖点「查看全文」，支持的客户端会在原处展开正文，仅本人临时可见。若先点「查看全文」收到临时摘要，再在
+                    3
+                    分钟内分享成功，摘要可能自动展开为全文。广播频道可能不允许机器人主动发送临时消息，未自动展开时可再点「查看全文」。
                   </p>
                   <p class="form-help">
                     其他类型的文章可在机器人私聊中点「分享文章」。本人或他人点击分享卡片上的「查看文章」后，分享者获得来源频道的积分文章阅读时长。关闭分享奖励后，已有时长仍然有效。
@@ -1078,6 +1114,18 @@ watch(
     </template>
   </ManagementPage>
 
+  <PublishDialog
+    v-if="publishArticle"
+    :article="publishArticle"
+    :bot-identity="telegramBotIdentity"
+    :can-use-accounts="canUseAccounts"
+    :publishing="publishing"
+    :share-notice="shareNotice"
+    :tier-name="tiers[publishArticle.tier ?? 'points']?.name ?? '未知'"
+    @cancel="publishArticle = undefined"
+    @publish="publish"
+  />
+
   <Modal
     v-model:open="editorOpen"
     :title="editingArticle ? '编辑文章' : '新建文章'"
@@ -1117,6 +1165,7 @@ watch(
       <Form.Item label="阅读权限" required>
         <Radio.Group
           v-model:value="editorDraft.tier"
+          :disabled="editingArticle?.publication_via_inline || editorSaving"
           class="tier-options"
           aria-label="阅读权限"
         >
@@ -1144,6 +1193,14 @@ watch(
           message="请在「阅读设置」绑定订阅商品，否则用户无法解锁这篇付费文章。"
         />
       </Form.Item>
+      <Alert
+        v-if="editingArticle?.publication_via_inline"
+        class="mb-3"
+        show-icon
+        type="info"
+        message="内联卡片已发布，不能重新发布或更改阅读权限。"
+        description="可保存正文更新。修改标题或摘要不会同步到已发出的频道卡片。"
+      />
       <Form.Item label="标题" required>
         <Input
           v-model:value="editorDraft.title"

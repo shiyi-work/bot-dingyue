@@ -66,6 +66,11 @@ class InlinePublicationServiceTests(TestCase):
             check_permitted()
             [result] = self.results(query)
             self.assertEqual(result["id"], query)
+            [[read, share]] = result["reply_markup"]["inline_keyboard"]
+            self.assertEqual(read["callback_data"], f"lo:{article.pk}")
+            self.assertEqual(share["switch_inline_query_chosen_chat"]["query"], str(article.pk))
+            [shared] = self.results(str(article.pk), chat_type="group")
+            self.assertEqual(shared["reply_markup"]["inline_keyboard"][0][0]["callback_data"], f"lr:{article.pk}")
             self.assertEqual(result["input_message_content"], {
                 "message_text": "测试标题\n\n公开摘要", "link_preview_options": {"is_disabled": True},
             })

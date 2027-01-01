@@ -20,7 +20,7 @@ QUERY = "publish:82:" + "a" * 32
 
 def _buttons():
     return types.ReplyInlineMarkup([types.KeyboardButtonRow([
-        types.KeyboardButtonCallback("查看全文", b"lr:82"),
+        types.KeyboardButtonCallback("查看全文", b"lo:82"),
         types.KeyboardButtonSwitchInline("分享解锁", "82", peer_types=[
             types.InlineQueryPeerTypeChat(), types.InlineQueryPeerTypeMegagroup(),
             types.InlineQueryPeerTypeBroadcast(),
@@ -148,13 +148,25 @@ class InlinePublisherTests(SimpleTestCase):
             (self.preview, "entities", [types.MessageEntityTextUrl(0, 1, "https://example.org")]),
             (self.preview.reply_markup.rows[0], "buttons", [read, share, read]),
             (read, "style", types.KeyboardButtonStyle(icon=12)),
-            (read, "text", self.article.body), (read, "data", b"lr:83"), (share, "query", "83"),
+            (read, "text", self.article.body), (read, "data", b"lo:83"), (share, "query", "83"),
             (share, "same_peer", True), (share, "peer_types", [types.InlineQueryPeerTypePM()]),
         ):
             with self.subTest(attribute=attribute), patch.object(obj, attribute, value):
                 with self.assertRaises(InlinePublishError):
                     self.publish()
         self.item.click.assert_not_awaited()
+
+    def test_reader_callback_in_preview_stops_publication(self):
+        self.preview.reply_markup.rows[0].buttons[0].data = b"lr:82"
+        with self.assertRaises(InlinePublishError):
+            self.publish()
+        self.item.click.assert_not_awaited()
+
+    def test_reader_callback_in_receipt_is_unknown_without_retry(self):
+        self.sent.reply_markup.rows[0].buttons[0].data = b"lr:82"
+        with self.assertRaises(PublicationUnknown):
+            self.publish()
+        self.item.click.assert_awaited_once()
 
     def test_permission_revoked_during_query_stops_before_send_and_disconnects(self):
         def check():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -116,11 +117,14 @@ def _share_button(article: TelegramReadingArticle, label: str) -> dict[str, Any]
     }
 
 
-def article_reply_markup(article: TelegramReadingArticle, *, channel_post: bool = False) -> dict[str, Any]:
+def article_reply_markup(
+    article: TelegramReadingArticle, *, channel_post: bool = False, inline_original: bool = False,
+) -> dict[str, Any]:
     """频道原帖只放回调。内联卡和临时回复可以直接打开目标选择器。"""
     key = _article_key(article)
     single = article.tier == TelegramReadingArticle.Tier.SHARE
-    read = {"text": "查看全文" if single else "查看文章", "callback_data": f"lr:{key}"}
+    action = "lo" if inline_original else "lr"
+    read = {"text": "查看全文" if single else "查看文章", "callback_data": f"{action}:{key}"}
     if channel_post:
         buttons = [{"text": "分享解锁", "callback_data": f"ls:{key}"}, read] if single else [read]
     else:
@@ -142,7 +146,7 @@ def _inline_result(article: TelegramReadingArticle, result_id: str) -> dict[str,
         "input_message_content": {
             "message_text": public_summary(article), "link_preview_options": {"is_disabled": True},
         },
-        "reply_markup": article_reply_markup(article),
+        "reply_markup": article_reply_markup(article, inline_original=result_id.startswith("publish:")),
     }
 
 
@@ -213,6 +217,7 @@ def record_inline_query(update: dict[str, Any], bot: TelegramBot) -> tuple[int |
 @transaction.atomic
 def record_chosen_inline_result(
     update: dict[str, Any], bot: TelegramBot, telegram_bot_id: int,
+    *, on_award: Callable[[TelegramReadingShareCard], None] | None = None,
 ) -> TelegramReadingShareCard | None:
     """发送回执固定分享人和时间，单篇在同一事务中发奖。重复通知只返回原卡。"""
     chosen = update.get("chosen_inline_result")
@@ -259,6 +264,8 @@ def record_chosen_inline_result(
     )
     if article.tier == TelegramReadingArticle.Tier.SHARE:
         _award_article_on_send(card, settings)
+        if card.rewarded_at and on_award:
+            on_award(card)
     return card
 
 
@@ -465,7 +472,10 @@ def refresh_reading_reply(
             signature = _page_signature(article, telegram_bot_id, reader, index + 1)
             page = f"lp:{_article_key(article)}:{index + 1}:{signature}"
             markup = {"inline_keyboard": [[{"text": "下一页", "callback_data": page}]]}
-        return {"chat_id": reader, "text": parts[index], "reply_markup": markup}, True
+        return {
+            "chat_id": reader, "text": parts[index], "reply_markup": markup,
+            "replace_original": index == 0 and markup is None,
+        }, True
     return {
         "chat_id": reader, "text": parts[index],
         "reply_markup": article_reply_markup(article) if index == len(parts) - 1 else None,
@@ -484,8 +494,8 @@ def _share_hint(settings: TelegramReadingSettings, failure: str | None, *, share
     minutes = _article_reward_minutes(settings)
     duration = f"{minutes // 60} 小时" if minutes % 60 == 0 else f"{minutes} 分钟"
     return (
-        "点「选择群组或频道」，发送这篇文章的卡片。"
-        f"发送成功后，返回原帖点「查看全文」，仅解锁本篇 {duration}。"
+        "点「选择群组或频道」，或用内联原帖的「分享解锁」发出卡片。"
+        f"仅解锁本篇 {duration}。返回原频道，如未自动显示，请点「查看全文」。"
     )
 
 
@@ -520,7 +530,14 @@ def _single_article_reply(
     markup = None
     if settings.rewards_enabled:
         markup = {"inline_keyboard": [[_share_button(article, "选择群组或频道")]]}
-    return {"text": public_summary(article, f"\n\n{hint}"), "reply_markup": markup}
+    reply = {"text": public_summary(article, f"\n\n{hint}"), "reply_markup": markup}
+    # 普通帖能直接验证频道。内联回调没有 chat，仅对管理员发布专用的原帖按钮记住临时摘要。
+    original = (
+        callback.inline_original and article.publication_via_inline and callback.inline_message_id
+    ) or (callback.chat and callback.chat.get("id") == article.channel.telegram_id)
+    if original and article.channel_message_id and article.published_at and settings.rewards_enabled:
+        reply["unlock_preview"] = [article.pk, article.updated_at.isoformat(), article.channel.telegram_id]
+    return reply
 
 
 @transaction.atomic
@@ -530,6 +547,8 @@ def reading_callback_replies(
     article = _bound_article(callback.article_id, bot, telegram_bot_id)
     if article is None or (
         (callback.share or callback.page) and article.tier != TelegramReadingArticle.Tier.SHARE
+    ) or (
+        callback.inline_original and (not article.publication_via_inline or not callback.inline_message_id)
     ):
         return [{
             "chat_id": callback.sender_id, "text": "这篇文章已下线或已变更。", "reply_markup": None,

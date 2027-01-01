@@ -47,7 +47,10 @@ class ChannelReadingTests(PointsFixture, TestCase):
         self.assertEqual([method for method, _ in outgoing], ["sendMessage", "answerCallbackQuery"])
         payload = outgoing[0][1]
         self.assertNotIn("chat_id", payload)
-        self.assertEqual(json.loads(payload["ephemeral_message_parameters"]), {"callback_query_id": query_id})
+        parameters = {"callback_query_id": query_id}
+        if data == self.read and self.article.body in payload["text"]:
+            parameters["replace_callback_query_message"] = True
+        self.assertEqual(json.loads(payload["ephemeral_message_parameters"]), parameters)
         expected = {"callback_query_id": query_id}
         if rejected:
             expected["text"] = "如未显示临时消息，请回到原帖重新点击。"

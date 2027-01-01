@@ -15,12 +15,17 @@ import ReadingPage from './index.vue';
 
 const request = vi.hoisted(() => vi.fn());
 const canEditProducts = shallowRef(true);
+const accountAccess = shallowRef<'allowed' | 'disabled' | 'forbidden'>(
+  'allowed',
+);
 vi.mock('#/api/request', () => ({ requestClient: { instance: { request } } }));
 vi.mock('#/store', () => ({
   useAuthStore: () => ({
     can: (permission: string) =>
-      permission !== 'commerce.products.manage' || canEditProducts.value,
-    moduleEnabled: () => true,
+      (permission !== 'commerce.products.manage' || canEditProducts.value) &&
+      (permission !== 'accounts.manage' || accountAccess.value !== 'forbidden'),
+    moduleEnabled: (name: string) =>
+      name !== 'accounts' || accountAccess.value !== 'disabled',
     session: { user: { id: 'operator' } },
   }),
 }));
@@ -64,11 +69,32 @@ function rewards(bot: number) {
   };
 }
 
+const administrator = {
+  id: 7,
+  username: 'editor',
+  updated_at: '2026-12-29T11:22:33.121234+08:00',
+  telegram_id: '9007199254740993',
+  phone: 'hidden-phone',
+  has_session: true,
+  status: 'logged_in',
+};
+const accountsPath = '/telegram-accounts/';
+const sharePublishPath = '/reading/articles/4/publish/';
+const accountSelect = '选择频道管理员账号';
+const accountOption = '@editor · Telegram ID 9007199254740993';
 let unmount: () => void;
 
 async function mount(
   beforeFirstBotRead?: (url: string) => Promise<void>,
-  { bound = false, articles = false, paged = false, keyed = false } = {},
+  {
+    bound = false,
+    articles = false,
+    paged = false,
+    keyed = false,
+    published = false,
+    missingMessageId = false,
+    inline = false,
+  } = {},
 ) {
   request.mockImplementation(async ({ data, method, params, url }) => {
     if (url === '/bots/1/' || url === '/bots/2/') {
@@ -109,6 +135,33 @@ async function mount(
           channel: 3,
           expires_at: '2027-01-01T20:00:00Z',
           replayed: true,
+        },
+      };
+    }
+    if (url === accountsPath) {
+      const results = [
+        administrator,
+        {
+          ...administrator,
+          id: 8,
+          username: 'expired',
+          status: 'session_expired',
+        },
+        { ...administrator, id: 9, username: 'unknown', telegram_id: null },
+        { ...administrator, id: 10, username: 'missing', has_session: false },
+      ];
+      return { data: { count: results.length, results } };
+    }
+    if (url === sharePublishPath && method === 'POST') {
+      published = true;
+      inline = Boolean(data.publisher_account);
+      return {
+        data: {
+          bot: 1,
+          channel: 3,
+          id: 4,
+          channel_message_id: 5,
+          publication_via_inline: inline,
         },
       };
     }
@@ -163,6 +216,11 @@ async function mount(
             channel: 3,
             channel_telegram_id: '-9007199254740993',
             channel_title: '文章频道',
+            channel_message_id:
+              tier === 'share' && published && !missingMessageId ? 5 : null,
+            publication_via_inline: tier === 'share' && inline,
+            published_at:
+              tier === 'share' && published ? '2026-12-30T12:34:56Z' : null,
             enabled: true,
             id: i + 1,
             summary: '公开摘要第一行\n确认用的第二行，超长部分',
@@ -224,6 +282,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   sessionStorage.clear();
   canEditProducts.value = true;
+  accountAccess.value = 'allowed';
 });
 
 it('提示目标会话的奖励重置时间，保存时保留已关闭的开关和卡片时限', async () => {
@@ -488,32 +547,46 @@ it.each(['points', 'share', 'free'])(
   },
 );
 
-async function openSharePublishPreview() {
-  const publish = await vi.waitFor(() => {
+async function shareAction(label: string) {
+  return vi.waitFor(() => {
     const actions = pane()?.querySelectorAll<HTMLButtonElement>(
       'tr[data-row-key="4"] button',
     );
     const action = [...(actions ?? [])].find(
-      (node) => node.textContent === '发布摘要',
+      (node) => node.textContent?.replaceAll(/\s+/gu, '') === label,
     );
-    if (!action) throw new Error('未找到文章发布按钮');
+    if (!action) throw new Error('未找到文章操作按钮');
     return action;
   });
-  publish.click();
+}
+
+async function selectAdministrator() {
+  await vi.waitFor(() => {
+    const selector = document
+      .querySelector(`[aria-label="${accountSelect}"]`)
+      ?.closest('.ant-select');
+    expect(selector?.classList.contains('ant-select-disabled')).toBe(false);
+  });
+  await choose(accountSelect, accountOption);
+}
+
+async function openSharePublishPreview() {
+  const open = await shareAction('发布摘要');
+  open.click();
+  await nextTick();
 }
 
 it('分享或付费的发布确认只预览公开摘要并提示解锁条件', async () => {
   await mount(undefined, { articles: true });
   await openSharePublishPreview();
   await vi.waitFor(() => {
-    const text = document.querySelector(
-      '.ant-modal-confirm-content',
-    )?.textContent;
+    const text = document.querySelector('.ant-modal-body')?.textContent;
     expect(text).toContain('分享或付费');
     expect(text).toContain('分享奖励已关闭，且未绑定订阅商品');
     expect(text).toContain('「分享解锁」和「查看全文」');
     expect(text).toContain('正文仅本人临时可见');
-    expect(text).not.toContain('私聊');
+    expect(text).toContain('开启分享奖励后，直接分享成功即解锁本篇');
+    expect(text).toContain('无需他人点击，也无需私聊机器人');
     expect(text).toContain('公开摘要第一行');
     expect(text).not.toContain('受限内容');
   });
@@ -527,13 +600,196 @@ it('分享奖励启用时在发布预览显示实际时长和频道内阅读方�
   );
   await openSharePublishPreview();
   await vi.waitFor(() => {
-    const preview = document.querySelector('.ant-modal-confirm-content');
+    const preview = document.querySelector('.ant-modal-body');
     expect(preview?.textContent).toContain(
       'Telegram 确认发送后，本篇可读 6 小时',
     );
-    expect(preview?.textContent).toContain('回到频道点「查看全文」');
+    expect(preview?.textContent).toContain('先点「查看全文」收到临时摘要');
+    expect(preview?.textContent).toContain(
+      '3 分钟内分享成功，摘要可能自动展开为全文',
+    );
+    expect(preview?.textContent).toContain('回到原帖点「查看全文」');
+    expect(preview?.textContent).toContain('在支持的客户端');
     expect(preview?.textContent).not.toContain('受限内容');
   });
+});
+
+it('内联首发须明确选择已登录管理员，防止重复请求且只提交身份和版本', async () => {
+  await mount(undefined, { articles: true });
+  await openSharePublishPreview();
+  await vi.waitFor(() => expect(button('发布内联卡片')?.disabled).toBe(true));
+  expect(callsTo(accountsPath)[0]?.params).toEqual({ page: 1, page_size: 20 });
+  await selectAdministrator();
+  for (const hidden of ['hidden-phone', '@missing', '@expired', '@unknown'])
+    expect(document.body.textContent).not.toContain(hidden);
+  const confirm = button('发布内联卡片');
+  if (!confirm) throw new Error('未找到内联发布按钮');
+  expect(confirm.disabled).toBe(false);
+  confirm.click();
+  confirm.click();
+  await vi.waitFor(() => expect(callsTo(sharePublishPath)).toHaveLength(1));
+  expect(callsTo(sharePublishPath)[0]).toMatchObject({
+    method: 'POST',
+    timeout: 45_000,
+  });
+  expect(callsTo(sharePublishPath)[0].data).toEqual({
+    expected_channel_telegram_id: '-9007199254740993',
+    expected_telegram_bot_id: '7001',
+    expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+    publisher_account: 7,
+    expected_publisher_telegram_id: administrator.telegram_id,
+    expected_publisher_updated_at: administrator.updated_at,
+  });
+  await vi.waitFor(() => expect(pane()?.textContent).toContain('内联卡片'));
+  const action = await shareAction('发布摘要');
+  expect(action.disabled).toBe(true);
+});
+
+it('内联卡片不能换层或重新发布，正文更新只提交修改字段', async () => {
+  await mount(undefined, { articles: true, published: true, inline: true });
+  const action = await shareAction('发布摘要');
+  expect(action.disabled).toBe(true);
+  const edit = await shareAction('编辑');
+  edit.click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('修改标题或摘要不会同步'),
+  );
+  expect(
+    document.querySelector<HTMLInputElement>('input[value="points"]')?.disabled,
+  ).toBe(true);
+  const field = document.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="受限全文"]',
+  );
+  if (!field) throw new Error('未找到受限全文输入框');
+  field.value = '更新后的正文';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await nextTick();
+  request.mockResolvedValueOnce({
+    data: { id: 4, tier: 'share', bot: 1, channel: 3 },
+  });
+  await click('保存');
+  await vi.waitFor(() =>
+    expect(callsTo('/reading/articles/4/')[0]?.data).toEqual({
+      expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+      bot: 1,
+      body: '更新后的正文',
+    }),
+  );
+});
+
+it.each(['forbidden', 'disabled', 'published', 'legacy'] as const)(
+  '权限、模块或已发帖限制为 %s 时不查询账号，普通发布不带会话信息',
+  async (reason) => {
+    if (reason === 'forbidden' || reason === 'disabled')
+      accountAccess.value = reason;
+    await mount(undefined, {
+      articles: true,
+      published: reason === 'published' || reason === 'legacy',
+      missingMessageId: reason === 'legacy',
+    });
+    await openSharePublishPreview();
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain('普通帖无法直接选群分享'),
+    );
+    expect(button('发布内联卡片')).toBeUndefined();
+    expect(callsTo(accountsPath)).toHaveLength(0);
+    await click('发布');
+    expect(callsTo(sharePublishPath)[0]?.data).toEqual({
+      expected_channel_telegram_id: '-9007199254740993',
+      expected_telegram_bot_id: '7001',
+      expected_updated_at: '2026-12-26T12:34:56.123456+08:00',
+    });
+  },
+);
+
+it('选定账号后显式切回普通发布，不带上次的管理员身份', async () => {
+  await mount(undefined, { articles: true });
+  await openSharePublishPreview();
+  await selectAdministrator();
+  const standard = document.querySelectorAll<HTMLInputElement>(
+    '[role="dialog"] input[type="radio"]',
+  )[1];
+  if (!standard) throw new Error('未找到普通发布选项');
+  standard.click();
+  await nextTick();
+  expect(document.body.textContent).toContain('普通帖无法直接选群分享');
+  await click('发布');
+  expect(callsTo(sharePublishPath)[0].data).not.toHaveProperty(
+    'publisher_account',
+  );
+});
+
+it('读取账号失败可重试，空页可翻到下一页，账号变更不自动重发或降级', async () => {
+  await mount(undefined, { articles: true });
+  const open = await shareAction('发布摘要');
+  request.mockRejectedValueOnce(new Error('模拟超时'));
+  open.click();
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('无法读取 Telegram 账号'),
+  );
+  expect(button('发布内联卡片')?.disabled).toBe(true);
+  request.mockResolvedValueOnce({ data: { count: 21, results: [] } });
+  await click('重试');
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain('本页没有可用的已登录账号'),
+  );
+  document
+    .querySelector<HTMLElement>('[role="dialog"] .ant-pagination-next')
+    ?.click();
+  await vi.waitFor(() =>
+    expect(callsTo(accountsPath).at(-1)?.params.page).toBe(2),
+  );
+  await selectAdministrator();
+  const error = vi.spyOn(message, 'error');
+  const detail = '管理员账号已变更，请重新选择。';
+  request.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { status: 409, data: { detail } },
+  });
+  await click('发布内联卡片');
+  await vi.waitFor(() => expect(error).toHaveBeenCalledWith(detail));
+  expect(callsTo(sharePublishPath)).toHaveLength(1);
+  expect(callsTo('/reading/articles/')).toHaveLength(2);
+});
+
+it('切换机器人后迟到的账号列表不能重新启用发布，账号权限撤销时关闭弹窗', async () => {
+  const router = await mount(undefined, { articles: true });
+  const open = await shareAction('发布摘要');
+  const oldAccounts = pendingResponse();
+  request.mockReturnValueOnce(oldAccounts.promise);
+  open.click();
+  await vi.waitFor(() => expect(callsTo(accountsPath)).toHaveLength(1));
+  await router.replace('/admin/reading?bot=2');
+  oldAccounts.resolve({ data: { count: 1, results: [administrator] } });
+  await vi.waitFor(() =>
+    expect(callsTo('/reading/articles/').at(-1)?.params.bot).toBe(2),
+  );
+  expect(button('发布内联卡片')).toBeUndefined();
+  await openSharePublishPreview();
+  await selectAdministrator();
+  accountAccess.value = 'forbidden';
+  await nextTick();
+  expect(button('发布内联卡片')).toBeUndefined();
+  expect(callsTo(sharePublishPath)).toHaveLength(0);
+});
+
+it('服务器未确认内联卡片时提示先核对频道，不自动重试', async () => {
+  await mount(undefined, { articles: true });
+  await openSharePublishPreview();
+  await selectAdministrator();
+  const warning = vi.spyOn(message, 'warning');
+  const success = vi.spyOn(message, 'success');
+  request.mockResolvedValueOnce({
+    data: { bot: 1, channel: 3, id: 4, publication_via_inline: false },
+  });
+  await click('发布内联卡片');
+  await vi.waitFor(() =>
+    expect(warning).toHaveBeenCalledWith(
+      '未能确认发布结果，请先核对频道，避免重复发布。',
+    ),
+  );
+  expect(success).not.toHaveBeenCalled();
+  expect(callsTo(sharePublishPath)).toHaveLength(1);
 });
 
 it('积分文章可以改为分享或付费，只提交新条件和版本信息', async () => {
@@ -557,16 +813,7 @@ it('积分文章可以改为分享或付费，只提交新条件和版本信息'
 
 it('分享文章改为积分时，服务端返回旧权限则保留表单并提示核对', async () => {
   await mount(undefined, { articles: true });
-  const edit = await vi.waitFor(() => {
-    const actions = pane()?.querySelectorAll<HTMLButtonElement>(
-      'tr[data-row-key="4"] button',
-    );
-    const action = [...(actions ?? [])].find(
-      (node) => node.textContent?.replaceAll(/\s+/gu, '') === '编辑',
-    );
-    if (!action) throw new Error('未找到文章编辑按钮');
-    return action;
-  });
+  const edit = await shareAction('编辑');
   edit.click();
   await selectTier('points');
   const warning = vi.spyOn(message, 'warning');
@@ -599,14 +846,14 @@ it.each(['发布摘要', '删除'])(
       const label = action === '发布摘要' ? '发布' : '删除';
       const button = [
         ...document.querySelectorAll<HTMLButtonElement>(
-          '.ant-modal-confirm-btns button',
+          '[role="dialog"] button',
         ),
       ].find((node) => node.textContent?.replaceAll(/\s+/gu, '') === label);
       if (!button) throw new Error('等待二次确认');
       return button;
     });
     if (action === '发布摘要') {
-      const preview = document.querySelector('.ant-modal-confirm-content');
+      const preview = document.querySelector('.ant-modal-body');
       expect(preview?.textContent).toContain('文章频道');
       expect(preview?.textContent).toContain('-9007199254740993');
       expect(preview?.textContent).toContain('文章1');
@@ -648,7 +895,10 @@ it('订阅说明与签到规则可见，商品选择限定同机器人、在售�
     '分享或付费',
     '只解锁所分享的这一篇',
     '不增加积分文章的阅读时长',
-    '无需点击分享卡片',
+    '确认发送后即解锁本篇，无需他人点击，也无需私聊机器人',
+    '直接分享后，回到原帖点「查看全文」',
+    '3 分钟内分享成功，摘要可能自动展开为全文',
+    '广播频道可能不允许机器人主动发送临时消息',
     '取消分享、普通转发或未收到发送回执均不解锁',
     '到期后可重新分享',
     '其他类型的文章共用同一目标每天一次的额度',

@@ -50,7 +50,7 @@ def _matches_card(message, article: TelegramReadingArticle) -> bool:
     if len(buttons) != 2:
         return False
     read, share = buttons
-    expected_read, expected_share = article_reply_markup(article)["inline_keyboard"][0]
+    expected_read, expected_share = article_reply_markup(article, inline_original=True)["inline_keyboard"][0]
     return (
         isinstance(read, types.KeyboardButtonCallback) and not read.requires_password and _plain_button(read)
         and read.text == expected_read["text"] and read.data == expected_read["callback_data"].encode()

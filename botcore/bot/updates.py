@@ -22,7 +22,7 @@ from botcore.bot.private_support import (
 from botcore.bot.reminder_input import refresh_reminder_reply
 from botcore.bot.reminder_keys import ReminderCallback, parse_reminder_callback
 from botcore.bot.reminder_menu import reminder_callback_reply
-from botcore.bot.transport import TelegramReplyRejected, TelegramTransport, is_valid_update_id
+from botcore.bot.transport import EphemeralReceipt, TelegramReplyRejected, TelegramTransport, is_valid_update_id
 from botcore.bot.usdt_price import resolve_price_reply
 from botcore.bot.wallet_menu import refresh_recharge_reply
 from botcore.db_retry import retry_sqlite_write
@@ -48,6 +48,7 @@ from botcore.reading.menu import PointCallback, parse_point_callback, reading_me
 from botcore.reading.services import (
     reading_callback_replies, record_chosen_inline_result, record_inline_query, refresh_reading_reply,
 )
+from botcore.reading.temporary import remember_preview, schedule_unlocked_article
 from botcore.tron.persistence import reserve_sqlite_write
 
 
@@ -122,6 +123,8 @@ class Reply(TypedDict):
     reading_part: NotRequired[dict[str, Any]]
     reading_preview: NotRequired[bool]
     ephemeral_callback_id: NotRequired[str]
+    replace_original: NotRequired[bool]
+    unlock_preview: NotRequired[list]
     inline_query_id: NotRequired[str]
     inline_results: NotRequired[list[dict[str, Any]]]
     cache_time: NotRequired[int]
@@ -372,7 +375,7 @@ def _lock_reading_update(bot: TelegramBot) -> None:
 @transaction.atomic
 def _record_reading_update(
     update: dict[str, Any], callback: ReadingCallback | PointCallback | None, bot: TelegramBot,
-    telegram_bot_id: int, update_id: int,
+    telegram_bot_id: int, update_id: int, transport: TelegramTransport,
 ) -> tuple[TelegramUpdateReceipt, int | None]:
     """把回执、分享证据、奖励和待发回复一起提交。重放仅续发未确认的部分。"""
     _lock_reading_update(bot)
@@ -414,7 +417,9 @@ def _record_reading_update(
                 "inline_query_id": event["id"], "inline_results": results, "cache_time": 0, "is_personal": True,
             }]
         elif created:
-            record_chosen_inline_result(update, bot, telegram_bot_id)
+            record_chosen_inline_result(
+                update, bot, telegram_bot_id, on_award=lambda card: schedule_unlocked_article(card, transport),
+            )
     if created and receipt.pending_replies:
         receipt.save(update_fields=["pending_replies"])
     return receipt, user_id
@@ -433,13 +438,13 @@ def _resolve_quote(reply: Reply) -> Reply:
     return reply
 
 
-def _send_reply(transport: TelegramTransport, reply: Reply) -> None:
+def _send_reply(transport: TelegramTransport, reply: Reply) -> EphemeralReceipt | None:
     """菜单位置仅用于确认回执，不能作为 Bot API 的参数发送。"""
     if "ephemeral_callback_id" in reply:
-        transport.send_ephemeral_message(
+        return transport.send_ephemeral_message(
             callback_query_id=reply["ephemeral_callback_id"], text=reply["text"], reply_markup=reply["reply_markup"],
+            replace_original=reply.get("replace_original", False),
         )
-        return
     outgoing = reply.copy()
     inline_query_id = outgoing.pop("inline_query_id", None)
     if inline_query_id is not None:
@@ -530,7 +535,9 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
                 reply = refresh_reminder_reply(reply, receipt.bot_id, receipt.telegram_bot_id)
             rejected_status = None
             try:
-                _send_reply(transport, reply)
+                result = _send_reply(transport, reply)
+                if "unlock_preview" in reply:
+                    remember_preview(receipt.bot_id, receipt.telegram_bot_id, reply, result)
             except TelegramReplyRejected as exc:
                 rejected_status = exc.status_code
                 # 私聊已被拒绝时，不继续发送同一篇文章的剩余分段。
@@ -587,7 +594,9 @@ def handle_update(
             if not isinstance(query, dict) or not isinstance(query.get("id"), str) or not query["id"]:
                 return UpdateResult()
         bot = bot or TelegramBot.load_default()
-        receipt, user_id = _record_reading_update(update, reading_callback, bot, _public_bot_id(transport), update_id)
+        receipt, user_id = _record_reading_update(
+            update, reading_callback, bot, _public_bot_id(transport), update_id, transport,
+        )
         if reading_callback is not None:
             # 临时回复只有 15 秒投递窗口。先发送，再关闭按钮加载提示。
             ephemeral = receipt.pending_replies and "ephemeral_callback_id" in receipt.pending_replies[0]

@@ -40,7 +40,7 @@ class ReadingTransport:
     def send_message(self, chat_id, text, reply_markup=None, **kwargs):
         self.messages.append((chat_id, text, reply_markup))
 
-    def send_ephemeral_message(self, *, callback_query_id, text, reply_markup=None):
+    def send_ephemeral_message(self, *, callback_query_id, text, reply_markup=None, replace_original=False):
         self.messages.append((callback_query_id, text, reply_markup))
 
     def edit_message_text(self, chat_id, message_id, text, reply_markup=None, **kwargs):
