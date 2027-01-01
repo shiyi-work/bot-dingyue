@@ -54,40 +54,40 @@ class _Delivery:
             return []
         return _article_parts(article)
 
-    @temporary_delivery_budget()
     def send(self, transport: TelegramTransport) -> None:
         # 失败时不重新处理分享回执，用户可以再次点查看全文。没有任何普通消息或私聊降级路径。
         try:
-            key = _key(
-                self.bot_id, self.telegram_bot_id, self.reader, self.part["article"], self.part["version"], self.channel,
-            )
-            preview = _previews.get(key)
-            _previews.delete(key)
-            if not self.current_parts() or transport.is_channel_member(self.channel, self.reader) is not True:
-                return
-            index = 0
-            while True:
-                parts = self.current_parts()
-                if index >= len(parts):
-                    return
-                if index == 0 and preview is not None:
-                    if preview.receiver_user_id != self.reader:
-                        return
-                    chat_id, ephemeral_id = preview.chat_id, preview.ephemeral_message_id
-                else:
-                    # 主动投递可能被广播频道拒绝。必须先验证无正文的占位消息，再重新核对文章与读者。
-                    chat_id = self.channel
-                    ephemeral_id = transport.send_ephemeral_placeholder(chat_id, self.reader, self.message)
-                    parts = self.current_parts()
-                    if index >= len(parts):
-                        return
-                transport.edit_ephemeral_text(chat_id, self.reader, ephemeral_id, parts[index])
-                index += 1
-                if index >= len(parts):
-                    return
+            with temporary_delivery_budget():
+                self._send_parts(transport)
         except Exception as exc:
             # 不能向外抛出异常导致数据库重试重放网络请求，亦不记录正文或服务商响应。
             logger.info("reading.ephemeral_unavailable bot_id=%d error_type=%s", self.bot_id, type(exc).__name__)
+
+    def _send_parts(self, transport: TelegramTransport) -> None:
+        key = _key(
+            self.bot_id, self.telegram_bot_id, self.reader, self.part["article"], self.part["version"], self.channel,
+        )
+        preview = _previews.get(key)
+        _previews.delete(key)
+        count = len(self.current_parts())
+        if not count or transport.is_channel_member(self.channel, self.reader) is not True:
+            return
+        for index in range(count):
+            parts = self.current_parts()
+            if index >= len(parts):
+                return
+            if index == 0 and preview is not None:
+                if preview.receiver_user_id != self.reader:
+                    return
+                chat_id, ephemeral_id = preview.chat_id, preview.ephemeral_message_id
+            else:
+                # 主动投递可能被广播频道拒绝。必须先验证无正文的占位消息，再重新核对文章与读者。
+                chat_id = self.channel
+                ephemeral_id = transport.send_ephemeral_placeholder(chat_id, self.reader, self.message)
+                parts = self.current_parts()
+                if index >= len(parts):
+                    return
+            transport.edit_ephemeral_text(chat_id, self.reader, ephemeral_id, parts[index])
 
 
 def schedule_unlocked_article(card: TelegramReadingShareCard, transport: TelegramTransport) -> None:
