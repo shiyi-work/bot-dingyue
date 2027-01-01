@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import DatabaseError, transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare, salted_hmac
 
@@ -65,11 +65,16 @@ def _telegram_user(data: dict[str, Any]) -> TelegramUser:
     return user
 
 
-def _article(article_id: int, bot: TelegramBot | int) -> TelegramReadingArticle | None:
-    return TelegramReadingArticle.objects.select_related("channel", "bot").filter(
-        pk=article_id, bot=bot, enabled=True, channel__group_type=TelegramGroup.GroupType.CHANNEL,
+def _available_articles(bot: TelegramBot | int) -> QuerySet[TelegramReadingArticle]:
+    """预览、接收发送回执和阅读时都只接受当前仍与机器人关联的来源频道。"""
+    return TelegramReadingArticle.objects.filter(
+        bot=bot, bot__enabled=True, enabled=True, channel__group_type=TelegramGroup.GroupType.CHANNEL,
         channel__bots__bot=bot, channel__bots__group_type=TelegramGroup.GroupType.CHANNEL,
-    ).first()
+    )
+
+
+def _article(article_id: int, bot: TelegramBot | int) -> TelegramReadingArticle | None:
+    return _available_articles(bot).select_related("channel", "bot").filter(pk=article_id).first()
 
 
 def _bound_article(article_id: int, bot: TelegramBot, telegram_bot_id: int) -> TelegramReadingArticle | None:
@@ -131,9 +136,7 @@ def public_summary(article: TelegramReadingArticle, suffix: str = "") -> str:
 def inline_results(bot: TelegramBot, query: str, chat_type: str = "") -> list[dict[str, Any]]:
     """返回只含摘要的内联结果，正文永远留在后台。"""
     value = query.strip()
-    articles = TelegramReadingArticle.objects.filter(
-        bot=bot, enabled=True, channel__group_type=TelegramGroup.GroupType.CHANNEL,
-    ).order_by("-updated_at", "-id")
+    articles = _available_articles(bot).order_by("-updated_at", "-id")
     if value:
         if value.isascii() and value.isdecimal():
             articles = articles.filter(pk=int(value))
@@ -164,7 +167,10 @@ def record_inline_query(update: dict[str, Any], bot: TelegramBot) -> tuple[int |
     sender = query.get("from")
     query_text = query.get("query", "")
     chat_type = query.get("chat_type", "")
-    if not isinstance(sender, dict) or not isinstance(query_text, str) or not isinstance(chat_type, str):
+    if (
+        not isinstance(sender, dict) or not is_valid_update_id(sender.get("id")) or sender.get("is_bot")
+        or not isinstance(query_text, str) or not isinstance(chat_type, str)
+    ):
         return None, []
     user = _telegram_user(sender)
     if chat_type not in SHARE_CHAT_TYPES:

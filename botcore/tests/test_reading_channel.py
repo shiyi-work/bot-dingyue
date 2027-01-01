@@ -83,6 +83,31 @@ class ChannelReadingTests(PointsFixture, TestCase):
         self.assertNotIn(self.article.body, self._tap(self.read, 202)[0])
         self.assertFalse(self.bot.update_receipts.exclude(pending_replies=[]).exists())
 
+    def test_removing_source_after_preview_blocks_send_read_and_new_preview(self):
+        result = self._choose()
+        TelegramBotGroup.objects.filter(bot=self.bot, group=self.article.channel).delete()
+        self._send(result)
+        self.assertFalse(TelegramReadingShareCard.objects.exists())
+        self.assertFalse(TelegramReadingReward.objects.exists())
+        self.assertNotIn(self.article.body, self._tap(self.read)[0])
+        [(method, payload)] = self._update(inline_query={
+            "id": "unbound", "from": {"id": 101}, "chat_type": "group", "query": str(self.article.pk),
+        })
+        self.assertEqual(method, "answerInlineQuery")
+        self.assertEqual(json.loads(payload["results"]), [])
+
+    def test_bot_account_cannot_preview_or_claim_a_card(self):
+        sender = {"id": 303, "is_bot": True}
+        [(_, payload)] = self._update(inline_query={
+            "id": "robot", "from": sender, "chat_type": "group", "query": str(self.article.pk),
+        })
+        self.assertEqual(json.loads(payload["results"]), [])
+        self._update(chosen_inline_result={
+            "from": sender, "result_id": self._choose(), "inline_message_id": "robot-card",
+        })
+        self.assertFalse(TelegramReadingShareCard.objects.exists())
+        self.assertFalse(TelegramReadingReward.objects.exists())
+
     def test_long_article_rechecks_reader_expiry_and_version_for_each_page(self):
         self.article.body = "🌊" * 4096
         self.article.save(update_fields=["body"])
