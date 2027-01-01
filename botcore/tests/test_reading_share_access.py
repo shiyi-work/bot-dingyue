@@ -315,13 +315,14 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
 
     def test_retry_rechecks_share_expiry_before_sending_and_never_regrants(self):
         self._share(self.article)
+        self.clock.return_value += timedelta(hours=6) - timedelta(seconds=5)
         update = self._click(self.article, card="first")
         with patch.object(ReadingTransport, "send_ephemeral_message", side_effect=TimeoutError), self.assertRaises(TimeoutError):
             self.submit(update)
         receipt = self.bot.update_receipts.get(update_id=update["update_id"])
         self.assertIn("reading_part", receipt.pending_replies[0])
         self.assertNotIn(self.article.body, str(receipt.pending_replies))
-        self.clock.return_value += timedelta(hours=6)
+        self.clock.return_value += timedelta(seconds=5)
         [(recipient, text, _)] = self.submit(update)
         self.assertEqual(recipient, update["callback_query"]["id"])
         self.assertNotIn(self.article.body, text)

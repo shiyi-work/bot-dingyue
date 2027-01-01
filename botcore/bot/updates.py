@@ -55,6 +55,7 @@ from botcore.tron.persistence import reserve_sqlite_write
 logger = logging.getLogger("botcore.services.telegram")
 REPLY_LEASE_DURATION = timedelta(minutes=2)
 RECEIPT_RETENTION = timedelta(days=2)
+EPHEMERAL_WINDOW = timedelta(seconds=15)
 
 MEMBER_MESSAGE_FIELDS = {
     "animation", "audio", "caption", "contact", "dice", "document", "game",
@@ -494,6 +495,10 @@ def _send_pending_replies(receipt: TelegramUpdateReceipt, transport: TelegramTra
     followed: set[tuple[int, int]] = set()
     try:
         for index, reply in enumerate(pending, start=1):
+            # 回调没有点击时间。首次入库满 15 秒时必已过期，不能让旧回复阻塞后续更新。
+            if "ephemeral_callback_id" in reply and timezone.now() >= receipt.created_at + EPHEMERAL_WINDOW:
+                _confirm_reply(owned, receipt, pending[index:], None)
+                continue
             # 取得发送租约后再查价，发送前固定报价和时间，超时重试保持相同内容。
             resolved = _resolve_quote(reply)
             if resolved is not reply:
@@ -586,12 +591,15 @@ def handle_update(
         if reading_callback is not None:
             # 临时回复只有 15 秒投递窗口。先发送，再关闭按钮加载提示。
             ephemeral = receipt.pending_replies and "ephemeral_callback_id" in receipt.pending_replies[0]
+            sent = 0
             try:
                 if ephemeral:
-                    return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))
+                    sent = _send_pending_replies(receipt, transport)
+                    return UpdateResult(user_id=user_id, replies_sent=sent)
             finally:
                 try:
-                    transport.answer_callback_query(reading_callback.callback_id)
+                    notice = "如未显示临时消息，请回到原帖重新点击。" if ephemeral and not sent else ""
+                    transport.answer_callback_query(reading_callback.callback_id, text=notice)
                 except (OSError, RuntimeError, ValueError) as exc:
                     logger.debug("bot.callback_answer_failed bot_id=%d error_type=%s", bot.pk, type(exc).__name__)
         return UpdateResult(user_id=user_id, replies_sent=_send_pending_replies(receipt, transport))

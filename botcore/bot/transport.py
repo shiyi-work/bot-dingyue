@@ -104,7 +104,7 @@ class TelegramTransport(Protocol):
 
     def is_channel_member(self, channel_id: int, user_id: int) -> bool: ...
 
-    def answer_callback_query(self, callback_query_id: str) -> None: ...
+    def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None: ...
 
     def answer_inline_query(
         self, inline_query_id: str, results: list[dict[str, Any]], *, cache_time: int = 0,
@@ -319,9 +319,12 @@ class TelegramBotAPITransport:
             return False
         raise ValueError("无法确认频道成员状态。")
 
-    def answer_callback_query(self, callback_query_id: str) -> None:
+    def answer_callback_query(self, callback_query_id: str, *, text: str = "") -> None:
         """确认按钮点击，让 Telegram 客户端结束等待动画。"""
-        self._request("answerCallbackQuery", {"callback_query_id": callback_query_id})
+        payload = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        self._request("answerCallbackQuery", payload)
 
     def answer_inline_query(
         self, inline_query_id: str, results: list[dict[str, Any]], *, cache_time: int = 0,

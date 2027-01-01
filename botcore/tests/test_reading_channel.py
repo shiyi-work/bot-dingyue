@@ -38,7 +38,7 @@ class ChannelReadingTests(PointsFixture, TestCase):
         handle_update({"update_id": next(self.ids), **incoming}, self.transport, bot=self.bot)
         return [item.args for item in self.api.call_args_list]
 
-    def _tap(self, data, user=101):
+    def _tap(self, data, user=101, *, rejected=False):
         query_id = str(next(self.ids))
         outgoing = self._update(callback_query={
             "id": query_id, "data": data, "from": {"id": user}, "chat_instance": "channel",
@@ -48,7 +48,10 @@ class ChannelReadingTests(PointsFixture, TestCase):
         payload = outgoing[0][1]
         self.assertNotIn("chat_id", payload)
         self.assertEqual(json.loads(payload["ephemeral_message_parameters"]), {"callback_query_id": query_id})
-        self.assertEqual(outgoing[1][1], {"callback_query_id": query_id})
+        expected = {"callback_query_id": query_id}
+        if rejected:
+            expected["text"] = "如未显示临时消息，请回到原帖重新点击。"
+        self.assertEqual(outgoing[1][1], expected)
         return payload["text"], json.loads(payload.get("reply_markup", "{}")).get("inline_keyboard", [])
 
     def _choose(self):
@@ -104,8 +107,30 @@ class ChannelReadingTests(PointsFixture, TestCase):
         self._send(self._choose())
         self.api.side_effect = [TelegramReplyRejected(400), True]
         with self.assertLogs("botcore.services.telegram", level="ERROR"):
-            self._tap(self.read)
+            self._tap(self.read, rejected=True)
         self.assertFalse(self.bot.update_receipts.exclude(pending_replies=[]).exists())
+
+    def test_timed_out_read_stops_retrying_at_window_end_and_fresh_tap_works(self):
+        self._send(self._choose())
+        update = {"update_id": next(self.ids), "callback_query": {
+            "id": "old", "data": self.read, "from": {"id": 101}, "chat_instance": "channel",
+            "message": {"message_id": 4, "chat": {"id": self.article.channel.telegram_id, "type": "channel"}},
+        }}
+        self.api.side_effect = [TimeoutError(), True]
+        with self.assertRaises(TimeoutError):
+            handle_update(update, self.transport, bot=self.bot)
+        self.assertIn("重新点击", self.api.call_args.args[1]["text"])
+        self.api.reset_mock(side_effect=True)
+        self.clock.return_value += timedelta(seconds=15)
+        self.assertEqual(handle_update(update, self.transport, bot=self.bot).replies_sent, 0)
+        self.api.assert_called_once()
+        method, answer = self.api.call_args.args
+        self.assertEqual(method, "answerCallbackQuery")
+        self.assertEqual(answer["callback_query_id"], "old")
+        self.assertNotIn(self.article.body, str(answer))
+        self.assertFalse(self.bot.update_receipts.exclude(pending_replies=[]).exists())
+        self.assertIn(self.article.body, self._tap(self.read)[0])
+        self.assertEqual(TelegramReadingReward.objects.count(), 1)
 
     def test_upgrade_keeps_pending_body_version_and_never_retries_in_private(self):
         self._send(self._choose())

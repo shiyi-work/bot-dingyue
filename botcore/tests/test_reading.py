@@ -46,7 +46,7 @@ class ReadingTransport:
     def edit_message_text(self, chat_id, message_id, text, reply_markup=None, **kwargs):
         self.messages.append((chat_id, text, reply_markup))
 
-    def answer_callback_query(self, callback_query_id):
+    def answer_callback_query(self, callback_query_id, *, text=""):
         self.answered_callbacks.append(callback_query_id)
 
     def answer_inline_query(self, inline_query_id, results, *, cache_time=0, is_personal=True):
