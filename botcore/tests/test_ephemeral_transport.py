@@ -44,6 +44,15 @@ class EphemeralTransportTests(SimpleTestCase):
                 else:
                     self.assertNotIn("reply_markup", form)
 
+    def test_ephemeral_timeout_preserves_shorter_limits_and_normal_message_timeout(self):
+        for limit in (60, 3):
+            transport = TelegramBotAPITransport("synthetic", send_timeout=limit)
+            self.open.side_effect = [BytesIO(b'{"ok":true}'), BytesIO(b'{"ok":true}')]
+            transport.send_ephemeral_message(callback_query_id="17", text="临时回复")
+            self.assertEqual(self.open.call_args.kwargs["timeout"], min(limit, 8))
+            transport.send_message(101, "普通消息")
+            self.assertEqual(self.open.call_args.kwargs["timeout"], limit)
+
     def test_missing_callback_or_disallowed_network_never_sends(self):
         for invalid in (None, 10, "", "  "):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):

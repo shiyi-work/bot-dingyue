@@ -152,6 +152,9 @@ class TelegramBotAPITransport:
         outbound_message = method in {"sendMessage", "copyMessage", "editMessageText"}
         if outbound_message:
             timeout = self.send_timeout
+            if "ephemeral_message_parameters" in payload:
+                # 15 秒投递窗口内还需确认按钮回调，避免一次长等待阻塞后续更新。
+                timeout = min(timeout, 8)
         report_rate_limit = outbound_message or method in {"getMe", "getChatMember"}
         # 已建立的传输对象也须遵守刚保存的开关。关网发生在请求前，可安全保留待发状态。
         if not network_enabled("telegram"):

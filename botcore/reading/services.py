@@ -9,6 +9,7 @@ from typing import Any
 from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from botcore.bot.identity import enabled_binding
 from botcore.bot.transport import (
@@ -424,7 +425,8 @@ def refresh_reading_reply(
             return None, True
         markup = None
         if index + 1 < len(parts):
-            page = f"lp:{_article_key(article)}:{index + 1}:{_page_version(article)}"
+            signature = _page_signature(article, telegram_bot_id, reader, index + 1)
+            page = f"lp:{_article_key(article)}:{index + 1}:{signature}"
             markup = {"inline_keyboard": [[{"text": "下一页", "callback_data": page}]]}
         return {"chat_id": reader, "text": parts[index], "reply_markup": markup}, True
     return {
@@ -450,16 +452,20 @@ def _share_hint(settings: TelegramReadingSettings, failure: str | None, *, share
     )
 
 
-def _page_version(article: TelegramReadingArticle) -> str:
-    return article.updated_at.strftime("%Y%m%d%H%M%S%f")
+def _page_signature(article: TelegramReadingArticle, telegram_bot_id: int, reader_id: int, page: int) -> str:
+    # 只在上一页生成后续按钮。128 位签名使最长的回调仍只有 58 字节，权限另行逐页核验。
+    binding = f"{telegram_bot_id}:{article.pk}:{article.updated_at.isoformat()}:{reader_id}:{page}"
+    return salted_hmac("botcore.reading.page", binding, algorithm="sha256").hexdigest()[:32]
 
 
 def _single_article_reply(
     callback: ReadingCallback, article: TelegramReadingArticle, reader: TelegramUser,
     telegram_bot_id: int, now: datetime,
 ) -> dict[str, Any]:
-    if callback.page and (callback.version != _page_version(article) or callback.page >= len(_article_parts(article))):
-        return {"text": "文章已变更，请从原帖重新查看。", "reply_markup": None}
+    if callback.page:
+        expected = _page_signature(article, telegram_bot_id, callback.sender_id, callback.page)
+        if not constant_time_compare(callback.page_signature, expected) or callback.page >= len(_article_parts(article)):
+            return {"text": "文章已变更或翻页按钮已失效，请从原帖重新查看。", "reply_markup": None}
     if not callback.share and has_reading_access(
         bot=article.bot, telegram_bot_id=telegram_bot_id, article=article, user=reader, now=now,
     ):

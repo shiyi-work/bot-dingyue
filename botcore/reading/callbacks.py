@@ -10,7 +10,7 @@ from botcore.bot.transport import MAX_TELEGRAM_IDENTIFIER, is_valid_update_id
 
 
 READING_CALLBACK_PATTERN = re.compile(r"(lr|ls):([1-9][0-9]{0,18})")
-PAGE_CALLBACK_PATTERN = re.compile(r"lp:([1-9][0-9]{0,18}):([1-9][0-9]?):([0-9]{20})")
+PAGE_CALLBACK_PATTERN = re.compile(r"lp:([1-9][0-9]{0,18}):([1-9][0-9]?):([0-9a-f]{32})")
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class ReadingCallback:
     inline_message_id: str | None
     share: bool = False
     page: int = 0
-    version: str = ""
+    page_signature: str = ""
 
     @property
     def sender_id(self) -> int:
@@ -80,5 +80,5 @@ def parse_reading_callback(update: dict[str, Any]) -> ReadingCallback | None:
         inline_message_id=inline_message_id if isinstance(inline_message_id, str) else None,
         share=bool(match and match.group(1) == "ls"),
         page=int(page.group(2)) if page else 0,
-        version=page.group(3) if page else "",
+        page_signature=page.group(3) if page else "",
     )

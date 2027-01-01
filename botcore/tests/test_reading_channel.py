@@ -66,9 +66,9 @@ class ChannelReadingTests(PointsFixture, TestCase):
         self.assertNotIn(self.article.body, str(card))
         return card["id"]
 
-    def _send(self, result):
+    def _send(self, result, user=101):
         self.assertEqual(self._update(chosen_inline_result={
-            "from": {"id": 101}, "result_id": result, "inline_message_id": "sent-card",
+            "from": {"id": user}, "result_id": result, "inline_message_id": f"sent-card-{user}",
         }), [])
 
     def test_cancel_then_send_unlocks_only_sender_without_start_or_card_click(self):
@@ -102,6 +102,22 @@ class ChannelReadingTests(PointsFixture, TestCase):
         self.clock.return_value = self.now + timedelta(seconds=1)
         self.article.save(update_fields=["updated_at"])
         self.assertIn("已变更", self._tap(data)[0])
+
+    def test_next_page_is_bound_to_reader_and_page_even_when_both_have_access(self):
+        self.article.body = "🌊" * 4096
+        self.article.save(update_fields=["body"])
+        result = self._choose()
+        self._send(result)
+        self._send(result, 202)
+        self.assertEqual(TelegramReadingReward.objects.count(), 2)
+        self.assertNotIn("🌊", self._tap(f"lp:{self.article.pk}:1:" + "0" * 32)[0])
+        _, [[button]] = self._tap(self.read)
+        data = button["callback_data"]
+        self.assertNotIn("🌊", self._tap(f"lp:{self.article.pk}:2:{data.rsplit(':', 1)[1]}", 101)[0])
+        self.assertNotIn("🌊", self._tap(data, 202)[0])
+        self.assertIn("🌊", self._tap(data, 101)[0])
+        _, [[own]] = self._tap(self.read, 202)
+        self.assertIn("🌊", self._tap(own["callback_data"], 202)[0])
 
     def test_rejected_ephemeral_acknowledges_callback_without_private_or_public_fallback(self):
         self._send(self._choose())
