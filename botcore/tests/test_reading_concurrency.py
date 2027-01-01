@@ -22,7 +22,7 @@ from botcore.models import (
     TelegramReadingShareCard,
 )
 from botcore.tests.test_reading import ReadingTransport
-from botcore.reading.services import PublicationConflict, publish_article
+from botcore.reading.services import PublicationConflict, publish_article, record_chosen_inline_result
 
 
 class ReadingConcurrencyTests(TransactionTestCase):
@@ -245,6 +245,26 @@ class ReadingConcurrencyTests(TransactionTestCase):
         self._assert_grants((101, None))
         self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.start + timedelta(hours=1))
         self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_direct_concurrent_confirmations_serialize_without_polling_receipt_lock(self):
+        self.article.tier = "share"
+        self.article.save(update_fields=["tier"])
+        ready = Barrier(2, timeout=10)
+
+        def confirm(update):
+            try:
+                ready.wait()
+                card = record_chosen_inline_result(update, self.bot, self.bot.telegram_id)
+                return card.reward_failure
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(confirm, [self._share(), self._share(2, "other")]))
+        self.assertCountEqual(outcomes, ["", "article_already_unlocked"])
+        self.assertEqual(TelegramReadingShareCard.objects.count(), 2)
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.start + timedelta(hours=1))
+        self.assertFalse(self.bot.update_receipts.exists())
 
     def test_single_article_concurrent_clicks_only_read_the_existing_reward(self):
         self.article.tier = "share"

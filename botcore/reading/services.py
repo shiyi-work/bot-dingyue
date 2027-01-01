@@ -30,6 +30,7 @@ from botcore.models import (
 from botcore.reading.callbacks import ReadingCallback
 from botcore.reading.entitlements import has_article_reward, has_reading_access
 from botcore.reading.points import reading_day
+from botcore.tron.persistence import reserve_sqlite_write
 from botcore.tron.telegram_message import TELEGRAM_TEXT_LIMIT, telegram_text_length
 
 
@@ -74,10 +75,13 @@ def _bound_article(article_id: int, bot: TelegramBot, telegram_bot_id: int) -> T
     """轮询进程可能还持有换绑前的对象，传输身份必须同时匹配当前数据库记录。"""
     if not is_valid_update_id(telegram_bot_id) or bot.telegram_id != telegram_bot_id:
         return None
-    # 身份复核与分享、点击同事务，直到奖励和授权一起提交。更新入口已先取得机器人写锁。
-    if not TelegramBot.objects.select_for_update().filter(
+    # 与轮询入口使用相同的锁顺序。即使单独调用回执服务，也在查询奖励前锁住同一机器人，
+    # 直到新卡和奖励一起提交。SQLite 通过空更新先预留写事务，不修改机器人配置。
+    reserve_sqlite_write(TelegramBot.objects.filter(pk__isnull=True), "enabled")
+    locked = TelegramBot.objects.select_for_update().only("pk").filter(
         pk=bot.pk, enabled=True, telegram_id=telegram_bot_id,
-    ).exists():
+    ).first()
+    if locked is None:
         return None
     article = _article(article_id, bot)
     if not article or not article.bot.enabled or article.bot.telegram_id != telegram_bot_id:
@@ -167,6 +171,7 @@ def record_inline_query(update: dict[str, Any], bot: TelegramBot) -> tuple[int |
     return user.telegram_id, inline_results(bot, query_text, chat_type)
 
 
+@retry_sqlite_write
 @transaction.atomic
 def record_chosen_inline_result(
     update: dict[str, Any], bot: TelegramBot, telegram_bot_id: int,
@@ -220,7 +225,7 @@ def record_chosen_inline_result(
 
 
 def _award_article_on_send(card: TelegramReadingShareCard, settings: TelegramReadingSettings) -> None:
-    """仅在新建卡片时调用。机器人行锁串行化不同卡片，同一有效期不重复计时。"""
+    """仅在新建卡片时调用，事务仍持有 _bound_article 取得的机器人写锁。"""
     article = card.article
     now = card.selected_at
     if not settings.rewards_enabled:
