@@ -5,6 +5,7 @@ from itertools import count
 from unittest.mock import patch
 from uuid import uuid4
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from botcore.commerce.services import ShopOwner, credit_balance, place_order
@@ -161,14 +162,37 @@ class ReadingShareAccessTests(PointsFixture, TestCase):
             self.assertNotIn("clicker", row)
             self.assertNotIn("clicker_id", row)
 
-    def test_card_sent_while_already_unlocked_cannot_be_claimed_after_tier_change(self):
+    def test_direct_share_cards_never_grant_channel_time_after_tier_change(self):
         self._share(self.article)
+        original = TelegramReadingReward.objects.get()
         self._share(self.article, card="repeat")
+        self.settings.rewards_enabled = False
+        self.settings.save(update_fields=["rewards_enabled"])
+        self._share(self.article, card="paused")
+        self.settings.rewards_enabled = True
+        self.settings.save(update_fields=["rewards_enabled"])
         self.article.tier = "points"
         self.article.save(update_fields=["tier"])
-        self._view(self.article, card="repeat", allowed=False)
-        self.assertEqual(TelegramReadingReward.objects.count(), 1)
+        self.clock.return_value += timedelta(minutes=1)
+        for card in ("first", "repeat", "paused"):
+            self._view(self.article, card=card, allowed=False)
+        current = TelegramReadingReward.objects.get()
+        self.assertEqual((current.pk, current.scope_article_id), (original.pk, self.article.pk))
+        self.assertEqual(current.card.rewarded_at, self.now)
         self.assertFalse(TelegramReadingAccess.objects.exists())
+
+    def test_zero_duration_and_zero_cap_are_rejected_before_sharing(self):
+        for field in ("reward_minutes", "cumulative_access_limit_minutes"):
+            with self.subTest(field=field):
+                response = self.client.patch(
+                    "/api/reading/settings/", {"bot": self.bot.pk, field: 0}, content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn(field, response.json())
+                with self.assertRaises(IntegrityError), transaction.atomic():
+                    TelegramReadingSettings.objects.filter(bot=self.bot).update(**{field: 0})
+        self._share(self.article)
+        self.assertEqual(TelegramReadingReward.objects.get().article_expires_at, self.now + timedelta(hours=6))
 
     def test_failed_reward_rolls_back_receipt_and_card_then_retries_once(self):
         update = {"update_id": next(self.ids), "chosen_inline_result": {
