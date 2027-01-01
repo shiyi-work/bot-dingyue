@@ -74,8 +74,15 @@ class InlinePublisherTests(SimpleTestCase):
         ])
         self.telegram.inline_query.assert_awaited_once_with(self.bot, QUERY, entity=self.channel)
         self.item.click.assert_awaited_once_with(entity=self.channel)
-        self.telegram.get_messages.assert_not_awaited()
+        self.telegram.get_messages.assert_awaited_once_with(self.channel, limit=0)
         self.telegram.disconnect.assert_awaited_once()
+
+    def test_admin_with_no_history_access_is_stopped_before_sending(self):
+        self.telegram.get_messages.side_effect = PermissionError("private-detail")
+        with self.assertRaisesMessage(InlinePublishError, "无法读取目标频道历史"):
+            self.publish()
+        self.telegram.inline_query.assert_not_awaited()
+        self.item.click.assert_not_awaited()
 
     def test_creator_can_publish_and_incomplete_receipt_is_read_back_by_id(self):
         self.channel.creator = True
@@ -83,7 +90,9 @@ class InlinePublisherTests(SimpleTestCase):
         self.item.click.return_value = SimpleNamespace(id=self.sent.id)
         self.telegram.get_messages.return_value = self.sent
         self.assertEqual(self.publish(), self.sent.id)
-        self.telegram.get_messages.assert_awaited_once_with(self.channel, ids=self.sent.id)
+        self.assertEqual(self.telegram.get_messages.await_args_list, [
+            call(self.channel, limit=0), call(self.channel, ids=self.sent.id),
+        ])
         self.item.click.assert_awaited_once()
 
     def test_empty_style_and_automatic_public_link_entities_are_plain_text(self):
@@ -217,5 +226,5 @@ class InlinePublisherTests(SimpleTestCase):
         with self.assertRaises(PublicationUnknown):
             self.publish(check=check)
         self.item.click.assert_awaited_once()
-        self.telegram.get_messages.assert_not_awaited()
+        self.telegram.get_messages.assert_awaited_once_with(self.channel, limit=0)
         self.telegram.disconnect.assert_awaited_once()

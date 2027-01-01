@@ -128,6 +128,13 @@ async def _publish(client, article, account, query, check_permitted) -> int:
             if bot.bot_inline_placeholder is None:
                 raise InlinePublishError("机器人未启用内联模式，请先检查机器人配置。")
 
+            # 发送回执可能只有消息编号。先验证能读取目标频道历史，只取总数，不保存历史消息。
+            await permitted()
+            try:
+                await client.get_messages(channel, limit=0)
+            except Exception:
+                raise InlinePublishError("无法读取目标频道历史，不能核对发布回执，已取消发布。") from None
+
             await permitted()
             results = await client.inline_query(bot, query, entity=channel)
             if len(results) != 1 or not _matches_result(results[0].result, article, query):
